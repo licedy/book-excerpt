@@ -1,4 +1,4 @@
-声明：本项目基于【书摘】（https://github.com/Mshiyuan/book-excerpt）进行二次修改与适配，仅限个人自用，原项目版权归原作者所有。
+声明：本项目基于【书摘】（ https://github.com/Mshiyuan/book-excerpt ）进行二次修改与适配，仅限个人自用，原项目版权归原作者所有。
 
 # 书摘（TauriTavern 自用二改版）
 
