@@ -1,9 +1,10 @@
 # 书摘（TauriTavern 二改自用版）开发总规则
 
 ## 1. 架构、兼容性、构建与极简预览台规范
-- 本项目是 SillyTavern / TauriTavern 原生扩展插件，核心入口保持酒馆原生加载规范（`manifest.json` → `index.js`，随仓附带 `lib/html2canvas.min.js`）。所有代码必须兼容 TauriTavern 桌面端与移动端 WebView 环境，不强依赖仅限原版 SillyTavern Node 后端的私有接口（原版「同步到酒馆数据目录」使用的 `/api/files/*` 接口须保持失败优雅降级，确保 `localStorage` 与 IndexedDB 核心链路完全可用）。
+- 本项目是 SillyTavern / TauriTavern 原生扩展插件，核心入口保持酒馆原生加载规范（`manifest.json` → `index.js`，随仓附带 `lib/html2canvas.min.js` 及 `modules/` 原生 ES 模块）。所有代码必须兼容 TauriTavern 桌面端与移动端 WebView 环境。
+- **纯酒馆数据目录直连存储规范**：全插件业务数据（设置、摘抄记录、图片资产、笔记与标签）统一直接存储在酒馆数据目录 `user/files/` 中（通过 `/api/files/upload`、`/user/files/...`、`/api/files/delete` 读写），严禁将业务数据落盘至浏览器 `localStorage` 或 `IndexedDB`（仅一次性迁移模块 `modules/legacy-migration.js` 允许只读探测旧版浏览器遗留数据），以确保桌面端与移动端切换时数据完全同步。
 - 尊重仓库纯原生 JS 免编译路线，严禁改写为 React / Vue / TypeScript 等需打包编译的框架。
-- 模块化开发原则：原仓库历史逻辑暂保留在 `index.js` 中，不做无意义的整体重写；但**所有后续新增的独立功能模块（例如即将移植的构画“坐标 → 笔记”功能）必须按职责拆分为独立原生 JS 文件（如放入 `modules/` 目录）并通过原生方式引入**，严禁继续将大段新功能堆砌进单个巨型文件。
+- 模块化开发原则：原仓库历史逻辑暂保留在 `index.js` 中，不做无意义的整体重写；**所有新增的独立功能模块必须按职责拆分为独立原生 JS 文件放入 `modules/` 目录并通过原生 ES Module 引入**，严禁继续将大段新功能堆砌进单个巨型文件。
 - 极简预览台（防报错外壳）：在独立的 `/preview/` 目录下维护零外部框架依赖的静态发布说明页（仅展示插件名、当前版本号、简介与最近更新记录），配合零第三方依赖的原生 Node 静态脚本（`preview/server.mjs`）及极简 `package.json` 消除 AI Studio Build 右侧预览报错。**红线**：严禁将任何插件业务代码移入 `/preview/`，严禁引入 React / Vue / Vite 等额外依赖包，且不得影响酒馆对根目录 `manifest.json` 与 `index.js` 的原生加载。
 
 ## 2. 最小化修改与功能保护原则
@@ -16,10 +17,11 @@
   4. 书摘卡片生成与导出（8 套内置排版、17 套内置配色 + 自定义配色、内置/自定义/跟随酒馆字体、正文二次标注、逐词打码、出处作用域/组合/收藏、模板图片槽替换、`html2canvas` 下载与弹图长按双模式）
   5. 自由排版编辑器（富文本、浮动贴纸、图片裁剪/滤镜/遮罩/相框/阴影、撤销重做、导入导出）
   6. 模板管理、模板文件夹、开发者模式悬浮 CSS 编辑器与类名查询器、配置打包导入导出
-  7. 主面板（原「笔记本」，规划更名为「摘抄」）：按角色聚合、搜索筛选、3D 随机回顾、日历热力图、跳回原文、Markdown/txt 导出
-  8. 数据存储与备份（`localStorage`、IndexedDB 图片存储、酒馆数据目录双保险同步及 3 份历史备份）
-  9. 对外接口 `window.BookExcerpt` 与外部阅读器承接器（`attachReader`、`mountNotebook`、`addSelectionButton`）
-  10. （规划新增）移植自构画插件的「坐标」功能模块（主面板新增「笔记」页签）
+  7. 主面板「摘抄」页签（原「笔记本」）：按角色聚合、搜索筛选、3D 随机回顾、日历热力图、跳回原文、Markdown/txt 导出
+  8. 主面板「笔记」页签（移植自构画「坐标」功能，位于 `modules/coord-*.js`）：AI 楼层收藏与多回复（swipe）版本追踪、按角色/聊天分层浏览、8 色标签筛选与管理、独立样式隔离阅读器（支持全屏/拖拽/缩放）及 JSON 导入导出
+  9. 纯酒馆数据目录直连存储与 3 份历史快照备份（`modules/tavern-storage.js` + `user/files/book-excerpt-*` / `be-coord-*`）
+  10. 对外接口 `window.BookExcerpt` 与外部阅读器承接器（`attachReader`、`mountNotebook`、`addSelectionButton`）
+  11. 一次性可剥离迁移模块（`modules/legacy-migration.js` + `index.js` 中 `[LEGACY-MIGRATION:START/END]` 区块，待用户确认迁移完成并移除构画后可一键干净删除）
 
 ## 3. 分级执行工作流（小改动直接做，大改动先确认）
 - **直接执行（无需等待确认）**：需求清晰、风险低、改动范围明确的小任务，阅读相关代码后直接修改并交付（例如：修复明确的小 Bug、调整局部 UI 样式/文案/布局、单一模块内的小幅逻辑优化、更新文档或配置项）。

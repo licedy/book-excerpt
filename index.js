@@ -1,12 +1,22 @@
+import {
+  waitForTavernHeaders,
+  uploadFile as tavernUploadFile,
+  uploadJson as tavernUploadJson,
+  readFile as tavernReadFile,
+  deleteFile as tavernDeleteFile,
+  createSerialQueue,
+} from './modules/tavern-storage.js';
+import { createCoordStore } from './modules/coord-store.js';
+import { createCoordUI, buildCoordStyle } from './modules/coord-ui.js';
+import { createCoordFeature } from './modules/coord-feature.js';
+
 $(() => {
   const mainDoc = document;
   const mainWin = window;
 
   const SCRIPT_ID = 'book-excerpt';
   const SCRIPT_NAME = '书摘';
-  const VERSION = '1.6.1';
-  const LS_SETTINGS = `${SCRIPT_ID}:settings`;
-  const LS_NOTES = `${SCRIPT_ID}:notes`;
+  const VERSION = '1.7.0';
   // 本次脚本实例的代号。酒馆助手可能在不刷新页面的情况下重建脚本 iframe（热更新/切聊天等），
   // 旧 iframe realm 一死，父文档里常驻 UI 绑的旧监听器就会静默失效（闭包里的 setTimeout 永远不回调）。
   // 所有常驻父文档的 UI 都打上 data-be-gen 标记：发现标记不是本实例就拆掉重建，杜绝"僵尸监听器"。
@@ -104,6 +114,8 @@ $(() => {
     panelHome: 'notes',            // 点「书摘笔记」先显示：notes 笔记本主页 / char 当前角色（没有笔记或没开聊天时回落主页）/ settings 设置
     heatScale: 'auto',             // 热力图深浅：auto 按记得最多的那天自适应 / fixed 固定上限
     heatMax: 50,                   // heatScale=fixed 时最深一格代表的条数
+    coordInlineBtn: true,          // 笔记（楼层收藏）：AI 消息栏快捷收藏图标
+    coordMenuBtn: false,           // 笔记（楼层收藏）：消息「…」扩展菜单内收藏入口
     // 一次性迁移标记：新安装直接带上，存下来的设置里有它就不会再被迁移逻辑改动
     _scaleDefault3: true,
     _defaults150b: true
@@ -262,212 +274,77 @@ $(() => {
     }).join('\n');
   }
 
-  // ---------- 设置 ----------
-  function loadSettings() {
-    try {
-      const raw = mainWin.localStorage.getItem(LS_SETTINGS);
-      if (!raw) return JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
-      const parsed = JSON.parse(raw);
-      const s = { ...DEFAULT_SETTINGS, ...parsed };
-      // 已移除「马赛克」形式，旧设置归一到涂黑
-      if (s.maskStyle === 'mosaic') s.maskStyle = 'block';
-      // 旧的 maskAuto 单开关（同时管 user+char）→ 拆成 maskUser / maskChar
-      if (parsed.maskAuto !== undefined && parsed.maskUser === undefined && parsed.maskChar === undefined) {
-        s.maskUser = s.maskChar = (parsed.maskAuto !== false);
-      }
-      delete s.maskAuto;
-      // v1.5.0：保存清晰度默认 2x→3x。老存档里的 2 基本都是当初整份设置落盘时顺带存进去的默认值，
-      // 只在第一次升级时提到 3；之后用户自己改回 2 不会再被覆盖
-      if (!parsed._scaleDefault3) {
-        if (!(Number(s.exportScale) > 2)) s.exportScale = 3;
-        s._scaleDefault3 = true;
-      }
-      // 收藏改成跟 settings.template 同一套 key（'classic' / 'custom-<id>'），默认模板以后也能收藏
-      const toKey = f => (TEMPLATES[f] || String(f).startsWith('custom-')) ? f : `custom-${f}`;
-      if (Array.isArray(s.templateFavorites)) s.templateFavorites = s.templateFavorites.map(toKey);
-      // 排序同理：旧版只给导入模板排序、存的是裸 id
-      if (Array.isArray(s.templateOrder)) s.templateOrder = s.templateOrder.map(toKey);
-      delete s.avatarQuality;
-      // v1.5.0 开发期间这几项的默认值改过（两点选线、跟随酒馆主题、开发者模式都改成默认开），
-      // 这几个设置都是 1.5.0 才新增的，只有测试版存档里有旧值，升一次到新默认
-      if (!parsed._defaults150b) {
-        s.pickEnabled = true;
-        s.followTavernTheme = true;
-        s.creatorMode = true;
-        s._defaults150b = true;
-      }
-      delete s.selectMode;
-      // 迁移结果立刻写回，否则用户没改过设置时每次加载都会重新迁移一遍（会覆盖掉之后的手动选择）
-      if (!parsed._scaleDefault3 || !parsed._defaults150b) {
-        try { mainWin.localStorage.setItem(LS_SETTINGS, JSON.stringify(s)); } catch (e) {}
-      }
-      return s;
-    } catch { return JSON.parse(JSON.stringify(DEFAULT_SETTINGS)); }
-  }
-  // 写失败不能再静默吞掉：之前图片塞在 settings 里撑爆 5MB 后，之后所有设置改动都悄悄存不进去
-  let _settingsSaveWarned = false;
-  function saveSettings(s) {
-    try {
-      mainWin.localStorage.setItem(LS_SETTINGS, JSON.stringify(s));
-      _settingsSaveWarned = false;
-      try { scheduleMirror('settings'); } catch (e2) {}
-    } catch (e) {
-      console.warn('[BookExcerpt] 设置保存失败', e);
-      if (!_settingsSaveWarned) {
-        _settingsSaveWarned = true;
-        try { toast('设置没能保存：浏览器存储空间不足或被禁用', 'error'); } catch (e2) {}
-      }
-    }
-  }
-  // ---------- 同步到酒馆数据目录（双保险） ----------
-  // 浏览器里的 localStorage / IndexedDB 读写一行不改；每次保存后防抖 3 秒，再用酒馆自带的
-  // /api/files/upload 往 data/<用户>/user/files/ 写一份。本地开酒馆就是本机硬盘，跟角色卡、聊天记录放在一起，
-  // 清浏览器缓存、换浏览器都不会丢。读回来走 /user/files/<文件名>（酒馆登录后才能访问自己的目录）。
+  // ---------- 纯酒馆数据目录存储（设置 / 摘抄 / 历史快照，零浏览器持久化）----------
   const MIRROR_FILES = { notes: 'book-excerpt-notes.json', settings: 'book-excerpt-settings.json' };
-  // 小文件，只记两份备份的保存时间：启动时只读它判断要不要提示 / 上传，不用把整份笔记下载下来
   const MIRROR_STAMP = 'book-excerpt-stamp.json';
-  // 历史备份（最多 3 份）：覆盖数据目录里的备份之前，先把原来的另存一份，误覆盖时还能找回
   const MIRROR_HIST = n => `book-excerpt-history-${n}.json`;
   const HIST_MAX = 3;
   const MIRROR_IMG_PREFIX = 'book-excerpt-img-';
-  const LS_MIRROR = `${SCRIPT_ID}:mirror`;   // {synced:{notes,settings}, images:{key:file}, lastOk, lastErr}
-  function mirrorMeta() {
-    try { const m = JSON.parse(mainWin.localStorage.getItem(LS_MIRROR) || '{}'); return { synced: {}, images: {}, ...m }; }
-    catch (e) { return { synced: {}, images: {} }; }
-  }
-  function saveMirrorMeta(m) { try { mainWin.localStorage.setItem(LS_MIRROR, JSON.stringify(m)); } catch (e) {} }
-  function mirrorHeaders() {
-    try {
-      const ctx = mainWin.SillyTavern && mainWin.SillyTavern.getContext ? mainWin.SillyTavern.getContext() : null;
-      if (ctx && typeof ctx.getRequestHeaders === 'function') return ctx.getRequestHeaders();
-    } catch (e) {}
-    return null;
-  }
-  function mirrorOn() {
-    let on = true;
-    try { on = settings.dataDirSync !== false; } catch (e) {}   // settings 还没初始化时（TDZ）按默认开
-    return on && !!mirrorHeaders();
-  }
-  function bytesToBase64(bytes) {
-    let bin = '';
-    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-    return mainWin.btoa(bin);
-  }
-  async function mirrorUpload(name, bytes) {
-    const headers = mirrorHeaders();
-    if (!headers) throw new Error('无法获取酒馆请求头');
-    const res = await mainWin.fetch('/api/files/upload', {
-      method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, data: bytesToBase64(bytes) })
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  }
-  async function mirrorFetch(name, asJson = true) {
-    const res = await mainWin.fetch(`/user/files/${name}?t=${Date.now()}`, { cache: 'no-store', headers: mirrorHeaders() || {} });
-    if (res.status === 404) return null;
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return asJson ? res.json() : res.arrayBuffer();
-  }
+
+  // 纯内存运行态：不写入 localStorage
+  const _remoteState = {
+    loaded: false,
+    synced: {},
+    images: {},
+    history: [],
+    lastOk: 0,
+    lastErr: '',
+    dirty: {},
+  };
+  let _notesCache = {};
+  let _mirrorSuspended = false;
   let _mirrorWarned = false;
-  function mirrorFailed(e) {
-    const m = mirrorMeta(); m.lastErr = String((e && e.message) || e); saveMirrorMeta(m);
-    console.warn('[书摘] 同步到酒馆数据目录失败', e);
-    if (!_mirrorWarned) { _mirrorWarned = true; try { toast('同步到酒馆数据目录失败，浏览器里的数据不受影响', 'warning'); } catch (e2) {} }
+  const _mirrorT = {};
+  const _remoteSerial = createSerialQueue();
+
+  function mirrorMeta() {
+    return _remoteState;
   }
-  // force=false（自动同步）时：这个浏览器从没和数据目录同步过、而目录里已经有备份，就不覆盖——
-  // 典型情况是新浏览器拒绝了恢复，随手划一笔就把原来完整的备份冲掉。要覆盖请在设置里手动「立即备份」。
-  let _mirrorBlockedWarned = false;
-  async function mirrorWrite(kind, force = false) {
-    if (!force && !(mirrorMeta().synced || {})[kind]) {
-      const existing = await mirrorFetch(MIRROR_FILES[kind]).catch(() => null);
-      if (existing && existing.app === 'book-excerpt') {
-        if (!_mirrorBlockedWarned) { _mirrorBlockedWarned = true; try { toast('酒馆数据目录里已有另一份书摘备份，没有自动覆盖。可在 设置→通用→数据 里恢复或手动备份', 'warning'); } catch (e) {} }
-        return;
-      }
+
+  function normalizeLoadedSettings(parsed) {
+    if (!parsed || typeof parsed !== 'object') return JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+    const s = { ...DEFAULT_SETTINGS, ...parsed };
+    if (s.maskStyle === 'mosaic') s.maskStyle = 'block';
+    if (parsed.maskAuto !== undefined && parsed.maskUser === undefined && parsed.maskChar === undefined) {
+      s.maskUser = s.maskChar = (parsed.maskAuto !== false);
     }
-    if (!force) await mirrorSnapshot('daily', 20 * 3600 * 1000).catch(() => {});
-    const data = kind === 'notes' ? loadNotes() : settings;
-    const savedAt = Date.now();
-    const payload = { app: 'book-excerpt', kind, v: 1, version: VERSION, savedAt, data };
-    if (kind === 'settings') payload.images = mirrorMeta().images;
-    await mirrorUpload(MIRROR_FILES[kind], new TextEncoder().encode(JSON.stringify(payload)));
-    const m = mirrorMeta(); m.synced[kind] = savedAt; m.lastOk = savedAt; delete m.lastErr;
-    if (m.dirty) delete m.dirty[kind];
-    saveMirrorMeta(m);
-    _dirtyMarked[kind] = false;
-    _mirrorWarned = false;
-    await mirrorWriteStamp(m.synced).catch(() => {});
+    delete s.maskAuto;
+    if (!parsed._scaleDefault3) {
+      if (!(Number(s.exportScale) > 2)) s.exportScale = 3;
+      s._scaleDefault3 = true;
+    }
+    const toKey = f => (TEMPLATES[f] || String(f).startsWith('custom-')) ? f : `custom-${f}`;
+    if (Array.isArray(s.templateFavorites)) s.templateFavorites = s.templateFavorites.map(toKey);
+    if (Array.isArray(s.templateOrder)) s.templateOrder = s.templateOrder.map(toKey);
+    delete s.avatarQuality;
+    if (!parsed._defaults150b) {
+      s.pickEnabled = true;
+      s.followTavernTheme = true;
+      s.creatorMode = true;
+      s._defaults150b = true;
+    }
+    delete s.selectMode;
+    return s;
   }
-  function mirrorWriteStamp(synced) {
-    const hist = (mirrorMeta().history || []).map(h => ({ n: h.n, savedAt: h.savedAt, count: h.count }));
-    return mirrorUpload(MIRROR_STAMP, new TextEncoder().encode(JSON.stringify({ app: 'book-excerpt', notes: synced.notes || 0, settings: synced.settings || 0, history: hist })));
+
+  function loadSettings() {
+    return JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
   }
+
+  function mirrorFailed(e) {
+    _remoteState.lastErr = String((e && e.message) || e);
+    console.warn('[书摘] 读写酒馆数据目录失败', e);
+    if (!_mirrorWarned) {
+      _mirrorWarned = true;
+      try { toast('读写酒馆数据目录失败，请检查网络连接', 'warning'); } catch (e2) {}
+    }
+  }
+
   function countNotesIn(notesPayload) {
     const d = notesPayload && notesPayload.data;
     return d ? Object.values(d).reduce((a, c) => a + ((c && c.items) || []).length, 0) : 0;
   }
-  // 把数据目录里现有的备份另存为一份历史。minGap：距离最新一份历史不足这么久就不另存
-  // （手动备份 1 小时、每天自动 20 小时；新浏览器首次同步、选「保留本地」这类有风险的覆盖为 0，总是另存）
-  async function mirrorSnapshot(reason, minGap) {
-    const m = mirrorMeta();
-    const hist = Array.isArray(m.history) ? m.history : [];
-    const newest = hist.reduce((a, h) => Math.max(a, h.at || 0), 0);
-    if (minGap && Date.now() - newest < minGap) return;
-    let remote;
-    try { remote = await mirrorFetchAll(); } catch (e) { return; }
-    if (!remote.notes && !remote.settings) return;
-    const savedAt = Math.max((remote.notes && remote.notes.savedAt) || 0, (remote.settings && remote.settings.savedAt) || 0);
-    if (hist.some(h => h.savedAt === savedAt)) return;   // 这一版已经另存过
-    const used = new Set(hist.map(h => h.n));
-    let n = [1, 2, 3].slice(0, HIST_MAX).find(x => !used.has(x));
-    if (!n) n = hist.slice().sort((a, b) => a.savedAt - b.savedAt)[0].n;
-    const payload = { app: 'book-excerpt', kind: 'history', v: 1, savedAt, reason, notes: remote.notes, settings: remote.settings };
-    await mirrorUpload(MIRROR_HIST(n), new TextEncoder().encode(JSON.stringify(payload)));
-    const m2 = mirrorMeta();
-    m2.history = (m2.history || []).filter(h => h.n !== n)
-      .concat({ n, savedAt, at: Date.now(), count: countNotesIn(remote.notes), imgs: settingsImageRefs((remote.settings && remote.settings.data) || {}) })
-      .sort((a, b) => b.savedAt - a.savedAt);
-    saveMirrorMeta(m2);
-  }
-  const _mirrorT = {};
-  let _mirrorSuspended = false;   // 恢复备份时暂停回写，免得把刚读回来的内容又覆盖一遍
-  // 有没同步到数据目录的改动：记在本地（关掉页面也不丢），下次启动时补传；没有改动就不上传
-  const _dirtyMarked = {};
-  function markMirrorDirty(kind) {
-    if (_dirtyMarked[kind]) return;
-    _dirtyMarked[kind] = true;
-    const m = mirrorMeta(); m.dirty = { ...(m.dirty || {}), [kind]: Date.now() }; saveMirrorMeta(m);
-  }
-  function scheduleMirror(kind) {
-    if (_mirrorSuspended) return;
-    try { if (settings.dataDirSync === false) return; } catch (e) {}
-    markMirrorDirty(kind);
-    if (!mirrorOn()) return;
-    if (_mirrorT[kind]) clearTimeout(_mirrorT[kind]);
-    _mirrorT[kind] = setTimeout(() => { _mirrorT[kind] = 0; mirrorWrite(kind).catch(mirrorFailed); }, 3000);
-  }
-  function mirrorImgName(key, type) {
-    const ext = ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif' })[type] || 'png';
-    return MIRROR_IMG_PREFIX + String(key).replace(/[^a-zA-Z0-9_\-.]/g, '_') + '.' + ext;
-  }
-  function mirrorImage(key, rec) {
-    if (_mirrorSuspended || !mirrorOn() || !rec || !rec.data) return;
-    const name = mirrorImgName(key, rec.type);
-    mirrorUpload(name, new Uint8Array(rec.data)).then(() => {
-      const m = mirrorMeta(); m.images[key] = name; saveMirrorMeta(m);
-      scheduleMirror('settings');   // 图片清单记在设置备份里
-    }).catch(mirrorFailed);
-  }
-  function mirrorImageDelete(key) {
-    const m = mirrorMeta();
-    const name = m.images[key];
-    if (!name) return;
-    if ((m.history || []).some(h => (h.imgs || []).includes(key))) return;   // 历史备份里还用着这张图
-    delete m.images[key]; saveMirrorMeta(m);
-    const headers = mirrorHeaders();
-    if (!headers || !mirrorOn()) return;
-    mainWin.fetch('/api/files/delete', { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ path: `user/files/${name}` }) }).catch(() => {});
-  }
+
   function settingsImageRefs(st) {
     const keys = [];
     const add = (ref) => { const k = (typeof ref === 'string' && ref.startsWith('idb:')) ? ref.slice(4) : ''; if (k) keys.push(k); };
@@ -476,123 +353,183 @@ $(() => {
     ((st && st.layoutTemplates) || []).forEach(t => layImageRefs(t).forEach(add));
     return [...new Set(keys)];
   }
-  // reason：'manual' 手动「立即备份」（距上一份历史 1 小时以上才另存）；'risky' 首次同步 / 保留本地 / 刚打开同步（总是另存）
+
+  function mirrorImgName(key, type) {
+    const ext = ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif' })[type] || 'png';
+    return MIRROR_IMG_PREFIX + String(key).replace(/[^a-zA-Z0-9_\-.]/g, '_') + '.' + ext;
+  }
+
+  async function mirrorFetch(name, asJson = true) {
+    const r = await tavernReadFile(mainWin, name, { asJson });
+    return r.missing ? null : r.value;
+  }
+
+  async function mirrorFetchAll() {
+    const [notesRes, stRes] = await Promise.all([
+      tavernReadFile(mainWin, MIRROR_FILES.notes, { asJson: true }),
+      tavernReadFile(mainWin, MIRROR_FILES.settings, { asJson: true }),
+    ]);
+    const ok = (r) => (!r.missing && r.value && r.value.app === 'book-excerpt' && r.value.data) ? r.value : null;
+    return {
+      notes: ok(notesRes),
+      settings: ok(stRes),
+      notesMissing: notesRes.missing,
+      settingsMissing: stRes.missing,
+    };
+  }
+
+  async function mirrorWriteStamp(synced) {
+    const hist = (_remoteState.history || []).map(h => ({ n: h.n, savedAt: h.savedAt, count: h.count }));
+    await tavernUploadJson(mainWin, MIRROR_STAMP, {
+      app: 'book-excerpt',
+      notes: synced.notes || 0,
+      settings: synced.settings || 0,
+      history: hist,
+    });
+  }
+
+  async function mirrorSnapshot(reason, minGap) {
+    const hist = Array.isArray(_remoteState.history) ? _remoteState.history : [];
+    const newest = hist.reduce((a, h) => Math.max(a, h.at || 0), 0);
+    if (minGap && Date.now() - newest < minGap) return;
+    let remote;
+    try { remote = await mirrorFetchAll(); } catch (e) { return; }
+    if (!remote.notes && !remote.settings) return;
+    const savedAt = Math.max((remote.notes && remote.notes.savedAt) || 0, (remote.settings && remote.settings.savedAt) || 0);
+    if (hist.some(h => h.savedAt === savedAt)) return;
+    const used = new Set(hist.map(h => h.n));
+    let n = [1, 2, 3].slice(0, HIST_MAX).find(x => !used.has(x));
+    if (!n) n = hist.slice().sort((a, b) => a.savedAt - b.savedAt)[0].n;
+    const payload = { app: 'book-excerpt', kind: 'history', v: 1, savedAt, reason, notes: remote.notes, settings: remote.settings };
+    await tavernUploadJson(mainWin, MIRROR_HIST(n), payload);
+    _remoteState.history = hist.filter(h => h.n !== n)
+      .concat({ n, savedAt, at: Date.now(), count: countNotesIn(remote.notes), imgs: settingsImageRefs((remote.settings && remote.settings.data) || {}) })
+      .sort((a, b) => b.savedAt - a.savedAt);
+  }
+
+  async function mirrorWrite(kind, force = false) {
+    // 安全保护：尚未成功完成首次酒馆目录读取时，禁止用内存空值覆盖服务端文件
+    if (!_remoteState.loaded && !force) return;
+    return _remoteSerial(async () => {
+      if (!force) await mirrorSnapshot('daily', 20 * 3600 * 1000).catch(() => {});
+      const data = kind === 'notes' ? loadNotes() : settings;
+      const savedAt = Date.now();
+      const payload = { app: 'book-excerpt', kind, v: 1, version: VERSION, savedAt, data };
+      if (kind === 'settings') payload.images = { ..._remoteState.images };
+      await tavernUploadJson(mainWin, MIRROR_FILES[kind], payload);
+      _remoteState.synced[kind] = savedAt;
+      _remoteState.lastOk = savedAt;
+      _remoteState.lastErr = '';
+      delete _remoteState.dirty[kind];
+      _mirrorWarned = false;
+      await mirrorWriteStamp(_remoteState.synced).catch(() => {});
+    });
+  }
+
+  function scheduleMirror(kind) {
+    if (_mirrorSuspended || !_remoteState.loaded) return;
+    _remoteState.dirty[kind] = Date.now();
+    if (_mirrorT[kind]) clearTimeout(_mirrorT[kind]);
+    _mirrorT[kind] = setTimeout(() => {
+      _mirrorT[kind] = 0;
+      mirrorWrite(kind).catch(mirrorFailed);
+    }, 600);
+  }
+
+  async function flushRemoteWrites() {
+    for (const kind of ['notes', 'settings']) {
+      if (_mirrorT[kind]) {
+        clearTimeout(_mirrorT[kind]);
+        _mirrorT[kind] = 0;
+        await mirrorWrite(kind).catch(mirrorFailed);
+      } else if (_remoteState.dirty[kind]) {
+        await mirrorWrite(kind).catch(mirrorFailed);
+      }
+    }
+  }
+
   async function mirrorBackupNow(reason = 'manual') {
     await mirrorSnapshot(reason, reason === 'manual' ? 3600 * 1000 : 0).catch(() => {});
     await mirrorWrite('notes', true);
-    // 还没备份过的图片补传
-    const m = mirrorMeta();
-    for (const key of settingsImageRefs(settings)) {
-      if (m.images[key]) continue;
-      try { const rec = await imgGet(key); if (rec && rec.data) { const name = mirrorImgName(key, rec.type); await mirrorUpload(name, new Uint8Array(rec.data)); m.images[key] = name; } } catch (e) {}
-    }
-    saveMirrorMeta(m);
     await mirrorWrite('settings', true);
   }
-  // 用数据目录里的备份覆盖浏览器数据（笔记 / 设置 / 图片）
-  async function mirrorRestore(remote) {
+
+  function applyRemoteData(remote, stamp = null) {
     _mirrorSuspended = true;
     try {
-      if (remote.notes && remote.notes.data) {
-        mainWin.localStorage.setItem(LS_NOTES, JSON.stringify(remote.notes.data));
-        _notesCache = null;
-      }
       if (remote.settings && remote.settings.data) {
-        const imgs = remote.settings.images || {};
-        for (const key of settingsImageRefs(remote.settings.data)) {
-          try {
-            if (await imgGet(key)) continue;
-            const name = imgs[key];
-            if (!name) continue;
-            const buf = await mirrorFetch(name, false);
-            if (!buf) continue;
-            const ext = name.split('.').pop();
-            const type = ({ png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif' })[ext] || 'image/png';
-            await imgTx('readwrite', st => st.put({ type, data: buf }, key));
-          } catch (e) { console.warn('[书摘] 恢复图片失败', key, e); }
-        }
-        mainWin.localStorage.setItem(LS_SETTINGS, JSON.stringify(remote.settings.data));
-        settings = loadSettings();
+        _remoteState.images = { ...(remote.settings.images || {}) };
+        settings = normalizeLoadedSettings(remote.settings.data);
+        _remoteState.synced.settings = remote.settings.savedAt || Date.now();
       }
-      const m = mirrorMeta();
-      if (remote.notes) m.synced.notes = remote.notes.savedAt;
-      if (remote.settings) { m.synced.settings = remote.settings.savedAt; m.images = { ...(remote.settings.images || {}), ...m.images }; }
-      saveMirrorMeta(m);
+      if (remote.notes && remote.notes.data) {
+        const raw = remote.notes.data;
+        Object.values(raw).forEach(ch => {
+          if (ch && Array.isArray(ch.items)) ch.items.forEach(migrateNote);
+        });
+        _notesCache = raw;
+        _remoteState.synced.notes = remote.notes.savedAt || Date.now();
+      }
+      if (stamp && Array.isArray(stamp.history)) {
+        _remoteState.history = stamp.history.slice(0, HIST_MAX);
+      }
+      _remoteState.lastOk = Math.max(_remoteState.synced.notes || 0, _remoteState.synced.settings || 0, _remoteState.lastOk || 0);
+      _remoteState.lastErr = '';
+      _remoteState.loaded = true;
     } finally {
       _mirrorSuspended = false;
     }
-    try { refreshAfterRestore(); } catch (e) {}
+    refreshAfterRestore();
   }
+
+  async function mirrorRestore(remote) {
+    applyRemoteData(remote);
+    await mirrorWrite('notes', true);
+    await mirrorWrite('settings', true);
+  }
+
   function refreshAfterRestore() {
     try { injectStyle(); } catch (e) {}
     try { injectCustomTemplateStyles(); } catch (e) {}
+    try { applyMotionStyle(); } catch (e) {}
+    try { mainDoc.body.classList.toggle('be-thought-boost', !!settings.thoughtBoost); } catch (e) {}
     try { loadFontStylesheets(); } catch (e) {}
     try { restoreHighlights(); } catch (e) {}
+    try { coordFeature?.scanButtons?.(); } catch (e) {}
     if (mainDoc.getElementById('be-panel')?.classList.contains('open')) { try { renderPanel(); } catch (e) {} }
   }
+
   function describeBackup(remote) {
     const n = remote.notes && remote.notes.data ? Object.values(remote.notes.data).reduce((a, c) => a + ((c && c.items) || []).length, 0) : 0;
     const t = Math.max((remote.notes && remote.notes.savedAt) || 0, (remote.settings && remote.settings.savedAt) || 0);
-    return `${n} 条笔记，保存于 ${t ? formatDateTime(t) : '未知时间'}`;
+    return `${n} 条摘抄，保存于 ${t ? formatDateTime(t) : '未知时间'}`;
   }
-  async function mirrorFetchAll() {
-    const [notes, st] = await Promise.all([mirrorFetch(MIRROR_FILES.notes), mirrorFetch(MIRROR_FILES.settings)]);
-    const ok = (x) => x && x.app === 'book-excerpt' && x.data ? x : null;
-    return { notes: ok(notes), settings: ok(st) };
+
+  async function reloadAllFromTavernDir({ silent = false } = {}) {
+    await waitForTavernHeaders(mainWin, 10000);
+    const [remote, stamp] = await Promise.all([
+      mirrorFetchAll(),
+      mirrorFetch(MIRROR_STAMP).catch(() => null),
+    ]);
+    applyRemoteData(remote, stamp);
+    if (coordFeature) {
+      await coordFeature.refreshSavedKeys({ force: true }).catch(() => {});
+    }
+    if (coordUI) {
+      coordUI.refresh();
+    }
+    if (!silent) toast('已从酒馆数据目录重新拉取最新数据', 'success');
+    return remote;
   }
-  // 启动时比对：浏览器空而备份在 → 提示恢复；备份比上次同步的新（别的浏览器改过）→ 提示，绝不自动覆盖；
-  // 其余情况把本地补传一份
-  // 启动检查只读时间戳小文件；只有浏览器里没数据、备份更新、或旧版没有时间戳文件时才下载整份备份。
-  // 上传只补「有未同步改动」的那份。（之前每次启动都下载两份、再整份重传一遍，酒馆跑在手机上时会拖慢酒馆自己的启动加载）
-  async function mirrorStartupCheck() {
-    if (!mirrorOn()) return;
-    const m = mirrorMeta();
-    const localNotesRaw = mainWin.localStorage.getItem(LS_NOTES);
-    const localEmpty = !localNotesRaw || localNotesRaw === '{}';
-    let stamp = null, remote = null;
-    try {
-      stamp = await mirrorFetch(MIRROR_STAMP).catch(() => null);
-      if (!(stamp && stamp.app === 'book-excerpt')) stamp = null;
-      const synced = m.synced || {};
-      const stampNewer = stamp && ((stamp.notes || 0) > (synced.notes || 0) + 2000 || (stamp.settings || 0) > (synced.settings || 0) + 2000);
-      const neverSynced = !synced.notes && !synced.settings;
-      if (!stamp || localEmpty || stampNewer || neverSynced) remote = await mirrorFetchAll();
-    } catch (e) { mirrorFailed(e); return; }
-    if (!remote) {
-      // 备份和本地一致：只补传有未同步改动的部分
-      const dirty = m.dirty || {};
-      for (const k of ['notes', 'settings']) if (dirty[k]) await mirrorWrite(k).catch(mirrorFailed);
-      return;
-    }
-    // 旧版（没有时间戳文件）留下的备份：补一个时间戳文件，下次启动就不用再下载整份
-    if (!stamp && (remote.notes || remote.settings)) mirrorWriteStamp({ notes: remote.notes && remote.notes.savedAt, settings: remote.settings && remote.settings.savedAt }).catch(() => {});
-    const hasRemote = !!(remote.notes || remote.settings);
-    if (hasRemote && localEmpty && remote.notes && Object.keys(remote.notes.data).length) {
-      if ((await beConfirm({ title: '书摘', text: `酒馆数据目录中有备份（${describeBackup(remote)}），当前浏览器无笔记数据。是否恢复？`, okText: '恢复' })).ok) {
-        await mirrorRestore(remote);
-        toast('已从酒馆数据目录恢复', 'success');
-      }
-      return;
-    }
-    const newer = (k) => remote[k] && remote[k].savedAt > ((m.synced && m.synced[k]) || 0) + 2000;
-    if (hasRemote && (m.synced.notes || m.synced.settings) && (newer('notes') || newer('settings'))) {
-      if ((await beConfirm({ title: '书摘', text: `酒馆数据目录中的备份（${describeBackup(remote)}）比当前浏览器的数据新，可能来自其他浏览器或设备。是否用备份覆盖当前数据？选择「保留本地」则用当前数据更新备份。`, okText: '用备份覆盖', cancelText: '保留本地' })).ok) {
-        await mirrorRestore(remote);
-        toast('已从酒馆数据目录恢复', 'success');
-      } else {
-        mirrorBackupNow('risky').catch(mirrorFailed);
-      }
-      return;
-    }
-    if (!hasRemote || !(m.synced.notes || m.synced.settings)) { if (!localEmpty || !hasRemote) mirrorBackupNow('risky').catch(mirrorFailed); return; }
-    const dirty = m.dirty || {};
-    for (const k of ['notes', 'settings']) if (dirty[k]) await mirrorWrite(k).catch(mirrorFailed);
+
+  function saveSettings(s) {
+    settings = s;
+    scheduleMirror('settings');
   }
 
   let settings = loadSettings();
 
-  // ---------- 笔记数据 ----------
-  // 把旧的 note.thought (string) 迁移成 note.thoughts (array)
+  // ---------- 摘抄数据（纯内存缓存 + 酒馆数据目录直存） ----------
   function migrateNote(n) {
     if (!n) return n;
     if (!Array.isArray(n.thoughts)) {
@@ -601,45 +538,14 @@ $(() => {
     }
     return n;
   }
-  // 内存缓存：避免 localStorage 写失败时全链路雪崩（点划线没反应、笔记本空白）
-  let _notesCache = null;
-  let _storageWarned = false;
   function loadNotes() {
-    if (_notesCache) return _notesCache;
-    let raw = {};
-    try {
-      const stored = mainWin.localStorage.getItem(LS_NOTES);
-      if (stored) raw = JSON.parse(stored);
-    } catch (e) {
-      console.warn('[书摘] 笔记读取失败：', e);
-      if (!_storageWarned) {
-        _storageWarned = true;
-        toast('笔记读取失败，可能是数据损坏或存储权限被禁用', 'error');
-      }
-    }
-    Object.values(raw).forEach(ch => {
-      if (!ch || !Array.isArray(ch.items)) return;
-      ch.items.forEach(migrateNote);
-    });
-    _notesCache = raw;
-    return raw;
+    if (!_notesCache || typeof _notesCache !== 'object') _notesCache = {};
+    return _notesCache;
   }
   function saveNotes(n) {
-    _notesCache = n; // 内存缓存先更新，确保本会话功能可用
-    try { scheduleMirror('notes'); } catch (e2) {}
+    _notesCache = n || {};
+    scheduleMirror('notes');
     try { apiEmitSoon('note:changed', {}); } catch (e2) {}
-    try {
-      mainWin.localStorage.setItem(LS_NOTES, JSON.stringify(n));
-    } catch (e) {
-      console.warn('[书摘] 笔记保存失败：', e);
-      if (!_storageWarned) {
-        _storageWarned = true;
-        const msg = (e && e.name === 'QuotaExceededError')
-          ? '存储已满，请到 设置→数据 导出备份并清空'
-          : '保存到 localStorage 失败，本次有效，刷新后会丢失。请检查浏览器存储权限/隐私模式';
-        toast(msg, 'error');
-      }
-    }
   }
   function addThought(charKey, noteId, text) {
     const notes = loadNotes();
@@ -1387,44 +1293,45 @@ $(() => {
     return '';
   }
 
-  // ---------- 用户上传图片的存储（IndexedDB）----------
-  // 以前头像/模板图片压成 dataURL 塞进 settings（localStorage 总共才 5MB），多传几张就超额，
-  // 而 saveSettings 吞掉了写入异常——表现就是"有的图传不上/刷新后没了"，甚至连带之后所有设置都存不进去。
-  // 现在图片本体放 IndexedDB（没有这个量级的上限），settings 里只存 'idb:<key>' 引用；
-  // 也不再为了省空间硬压到 320/900/1600px + JPEG 0.85（那是"上传后变糊"的原因），尽量保留原图，
-  // 导出时再按用户选的倍率去缩放，清晰度自然跟着倍率走。
-  const IMG_DB_NAME = 'book-excerpt-images';
-  const IMG_STORE = 'images';
-  let _imgDbP = null;
-  function imgDb() {
-    if (_imgDbP) return _imgDbP;
-    _imgDbP = new Promise((resolve, reject) => {
-      let req;
-      try { req = mainWin.indexedDB.open(IMG_DB_NAME, 1); } catch (e) { reject(e); return; }
-      req.onupgradeneeded = () => { try { req.result.createObjectStore(IMG_STORE); } catch (e) {} };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error || new Error('IndexedDB 打开失败'));
-    });
-    _imgDbP.catch(() => { _imgDbP = null; });
-    return _imgDbP;
+  // ---------- 用户上传图片的存储（纯酒馆数据目录，零 IndexedDB）----------
+  // 引用格式沿用 'idb:<key>' 以保持对旧设置、模板与自由排版 100% 兼容，实际读写直连酒馆 user/files/。
+  const _imgDataCache = new Map();
+  async function imgPut(key, rec) {
+    if (!rec || !rec.data) return;
+    const name = mirrorImgName(key, rec.type);
+    await tavernUploadFile(mainWin, name, new Uint8Array(rec.data));
+    _remoteState.images[key] = name;
+    _imgDataCache.set(key, rec);
+    scheduleMirror('settings');
   }
-  function imgTx(mode, fn) {
-    return imgDb().then(db => new Promise((resolve, reject) => {
-      const tx = db.transaction(IMG_STORE, mode);
-      const store = tx.objectStore(IMG_STORE);
-      let result;
-      const req = fn(store);
-      if (req) req.onsuccess = () => { result = req.result; };
-      tx.oncomplete = () => resolve(result);
-      tx.onerror = () => reject(tx.error || new Error('IndexedDB 写入失败'));
-      tx.onabort = () => reject(tx.error || new Error('IndexedDB 写入被中止'));
-    }));
+  async function imgGet(key) {
+    if (_imgDataCache.has(key)) return _imgDataCache.get(key);
+    const known = _remoteState.images[key];
+    const candidates = known
+      ? [known]
+      : ['png', 'jpg', 'webp', 'gif'].map(ext => MIRROR_IMG_PREFIX + String(key).replace(/[^a-zA-Z0-9_\-.]/g, '_') + '.' + ext);
+    for (const name of candidates) {
+      const res = await tavernReadFile(mainWin, name, { asJson: false }).catch(() => ({ missing: true, value: null }));
+      if (!res.missing && res.value) {
+        const ext = name.split('.').pop();
+        const type = ({ png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif' })[ext] || 'image/png';
+        const rec = { type, data: res.value };
+        _remoteState.images[key] = name;
+        _imgDataCache.set(key, rec);
+        return rec;
+      }
+    }
+    return null;
   }
-  // 存 {type, data:ArrayBuffer} 而不是 Blob：脚本形态跑在助手 iframe 里，跨 realm 的 Blob 容易出怪问题，
-  // 取出来时统一用 mainWin.Blob + mainWin.URL 在主文档 realm 里重建（见 [[project_blob_download_realm_bug]]）
-  const imgPut = (key, rec) => imgTx('readwrite', s => s.put(rec, key)).then(r => { try { mirrorImage(key, rec); } catch (e) {} return r; });
-  const imgGet = (key) => imgTx('readonly', s => s.get(key));
-  const imgDel = (key) => imgTx('readwrite', s => s.delete(key)).catch(() => {}).then(() => { try { mirrorImageDelete(key); } catch (e) {} });
+  async function imgDel(key) {
+    _imgDataCache.delete(key);
+    const name = _remoteState.images[key];
+    if (!name) return;
+    if ((_remoteState.history || []).some(h => (h.imgs || []).includes(key))) return;
+    delete _remoteState.images[key];
+    scheduleMirror('settings');
+    await tavernDeleteFile(mainWin, name).catch(() => {});
+  }
   const _imgUrlCache = new Map();
   const _imgLoading = new Map();
   function imgRefKey(ref) {
@@ -5045,17 +4952,15 @@ $(() => {
     if (_styleFull) applyLightThemeClass();
     else (mainWin.requestAnimationFrame || setTimeout)(() => applyLightThemeClass());
   }
-  // 拆好的聊天页面样式按完整样式的内容缓存在本地，样式没变（同版本、同主题色等）就直接用
+  // 拆好的聊天页面样式仅在当前会话内存中缓存（不落 localStorage）
+  let _coreCssMem = null;
   function coreCssCached(css) {
     let h = 2166136261;
     for (let i = 0; i < css.length; i++) { h ^= css.charCodeAt(i); h = Math.imul(h, 16777619); }
     const key = VERSION + ':' + css.length + ':' + (h >>> 0).toString(36);
-    try {
-      const c = JSON.parse(mainWin.localStorage.getItem(`${SCRIPT_ID}:corecss`) || 'null');
-      if (c && c.k === key && typeof c.css === 'string') return c.css;
-    } catch (e) {}
+    if (_coreCssMem && _coreCssMem.k === key) return _coreCssMem.css;
     const out = coreCss(css);
-    try { mainWin.localStorage.setItem(`${SCRIPT_ID}:corecss`, JSON.stringify({ k: key, css: out })); } catch (e) {}
+    _coreCssMem = { k: key, css: out };
     return out;
   }
   // 把所有自定义模板的 CSS 拼进单独的 <style>
@@ -5322,6 +5227,7 @@ $(() => {
       if (lum == null) return;
       // 阈值：>0.55 视作浅色（日间）
       body.classList.toggle('be-light-theme', lum > 0.55);
+      try { coordUI?.refreshTheme?.(); } catch (e2) {}
     } catch (e) {}
   }
   function parseLuminance(color) {
@@ -9786,17 +9692,18 @@ $(() => {
       return;
     }
     panel?.classList.remove('open');
+    try { coordUI?.closeFullscreen?.(); } catch (e) {}
   }
-  // 点「书摘笔记」：按设置先显示笔记本主页 / 当前角色 / 设置。
-  // 选了「当前角色」但没开聊天、或这个角色还没有划线和想法时，回落到笔记本主页。
+  // 点「书摘笔记」：按设置先显示摘抄主页 / 当前角色 / 笔记 / 设置。
+  // 选了「当前角色」但没开聊天、或这个角色还没有划线和想法时，回落到摘抄主页。
   function openPanelHome() {
     const home = settings.panelHome || 'notes';
     if (home === 'settings') return openPanel('settings');
+    if (home === 'coord') return openPanel('coord');
     if (home === 'char') {
       const ctx = getContext();
       const ch = loadNotes()[ctx.charKey];
       if (ctx.chatId && ch && Array.isArray(ch.items) && ch.items.some(it => it.type !== 'excerpt')) {
-        // 直接以角色笔记本打开（之前先建一遍笔记本主页再整个换掉，白做一次）
         openPanel('char', ctx.charKey);
         return;
       }
@@ -9897,6 +9804,16 @@ $(() => {
     }
   }
 
+  const PANEL_TAB_ORDER = ['notes', 'coord', 'settings'];
+  function renderPanelTabBody(view) {
+    const body = mainDoc.getElementById('be-p-body');
+    if (!body) return;
+    if (view !== 'coord') coordUI?.unmount?.();
+    if (view === 'notes') renderNotesList();
+    else if (view === 'coord') coordUI?.mount?.(body);
+    else renderSettings();
+  }
+
   function renderPanel() {
     const panel = mainDoc.getElementById('be-panel');
     if (!panel) return;
@@ -9909,7 +9826,8 @@ $(() => {
         <button class="be-btn" id="be-p-close">×</button>
       </div>
       <div class="be-p-tabs">
-        <button data-v="notes" class="${panelView === 'notes' ? 'active' : ''}">笔记本</button>
+        <button data-v="notes" class="${panelView === 'notes' ? 'active' : ''}">摘抄</button>
+        <button data-v="coord" class="${panelView === 'coord' ? 'active' : ''}">笔记</button>
         <button data-v="settings" class="${panelView === 'settings' ? 'active' : ''}">设置</button>
       </div>
       <div class="be-p-body" id="be-p-body"></div>
@@ -9919,13 +9837,14 @@ $(() => {
       b.addEventListener('click', () => {
         const newView = b.getAttribute('data-v');
         if (newView === panelView) return;
+        const oldIdx = PANEL_TAB_ORDER.indexOf(panelView);
+        const newIdx = PANEL_TAB_ORDER.indexOf(newView);
         panelView = newView;
         panel.querySelectorAll('.be-p-tabs button').forEach(x => x.classList.toggle('active', x === b));
-        panelSwap(mainDoc.getElementById('be-p-body'), () => { if (panelView === 'notes') renderNotesList(); else renderSettings(); }, newView === 'notes' ? -1 : 1);
+        panelSwap(mainDoc.getElementById('be-p-body'), () => renderPanelTabBody(panelView), newIdx < oldIdx ? -1 : 1);
       });
     });
-    if (panelView === 'notes') renderNotesList();
-    else renderSettings();
+    renderPanelTabBody(panelView);
   }
 
   // 渲染"自定义字体"折叠区
@@ -10166,14 +10085,13 @@ $(() => {
             <div class="be-about-p">浮动栏"书摘"或点已有划线的工具栏都能生成卡片。模板/配色/字体/排版/卡片内容/打码都在「书摘卡片」页，也可在卡片预览页临时改。模板列表里 👁 可预览；点「整理」可拖动排序、☆收藏（选模板时排最前）、隐藏或管理导入的模板。自定义模板（JSON/CSS，选择器写 .be-card.be-custom）里引用的图片、以及头像，都能直接点卡片上的对应位置换图。卡片正文还能再选中局部加下划线/荧光笔/字色/加粗。</div>
           </div>
           <div class="be-about-sec">
-            <div class="be-about-h">笔记本</div>
-            <div class="be-about-p">扩展菜单"书摘笔记"进入，按角色查看所有划线/想法，支持搜索和按类型/样式/颜色筛选。</div>
+            <div class="be-about-h">摘抄 / 笔记</div>
+            <div class="be-about-p">「摘抄」按角色管理所有划线与想法；「笔记」支持一键整楼收藏 AI 回复快照、按角色/聊天归档、8 色标签筛选与全屏隔离阅读。</div>
           </div>
           <div class="be-about-sec">
-            <div class="be-about-h">数据</div>
-            <div class="be-about-p">所有内容存在浏览器 localStorage，不上传服务器。设置 - 数据 里可以导出/导入/清空。</div>
+            <div class="be-about-h">数据存储</div>
+            <div class="be-about-p">全部设置、摘抄、笔记与上传图片均直存酒馆数据目录（user/files/），不依赖浏览器本地缓存，电脑与手机切换天然同步。</div>
           </div>
-          <div class="be-about-sec be-about-author">作者：时鸢</div>
         </div>
       </div>
     `;
@@ -11637,12 +11555,13 @@ $(() => {
         </div>
         <div class="be-row">
           <div class="be-radio-group" id="be-panel-home-group" style="width:100%;">
-            <button type="button" class="be-radio-opt ${(settings.panelHome || 'notes') === 'notes' ? 'active' : ''}" data-v="notes">笔记本主页</button>
+            <button type="button" class="be-radio-opt ${(settings.panelHome || 'notes') === 'notes' ? 'active' : ''}" data-v="notes">摘抄主页</button>
             <button type="button" class="be-radio-opt ${settings.panelHome === 'char' ? 'active' : ''}" data-v="char">当前角色</button>
+            <button type="button" class="be-radio-opt ${settings.panelHome === 'coord' ? 'active' : ''}" data-v="coord">笔记</button>
             <button type="button" class="be-radio-opt ${settings.panelHome === 'settings' ? 'active' : ''}" data-v="settings">设置</button>
           </div>
         </div>
-        ${hint('选择「当前角色」时，若未打开聊天或该角色无笔记，显示笔记本主页。')}
+        ${hint('选择「当前角色」时，若未打开聊天或该角色无摘抄，显示摘抄主页。')}
         <div class="be-row" style="margin-top:8px;">
           <label style="flex:1;">切换页面的动画</label>
         </div>
@@ -11660,11 +11579,29 @@ $(() => {
             <button type="button" class="be-radio-opt ${settings.motionStyle === 'soft' ? 'active' : ''}" data-v="soft">柔和淡入</button>
           </div>
         </div>
-        ${hint('切换「笔记本 / 设置」和设置里「书摘卡片 / 划线 / 通用」时的效果。')}
+        ${hint('切换「摘抄 / 笔记 / 设置」和设置里「书摘卡片 / 划线 / 通用」时的效果。')}
         <div class="be-row" style="margin-top:8px;">
           <label style="flex:1;">跳回原文要切换聊天时先确认</label>
           ${toggleHtml('be-jump-confirm', !settings.jumpNoConfirm)}
         </div>
+      </div>
+
+      <div class="be-sec">
+        <h4>笔记（楼层收藏）</h4>
+        <div class="be-row">
+          <label style="flex:1;">AI 楼层旁显示快捷收藏图标</label>
+          ${toggleHtml('be-coord-inline', settings.coordInlineBtn !== false)}
+        </div>
+        <div class="be-row" style="margin-top:6px;">
+          <label style="flex:1;">消息「…」扩展菜单内显示收藏入口</label>
+          ${toggleHtml('be-coord-menu', !!settings.coordMenuBtn)}
+        </div>
+        <div class="be-row" style="gap:6px;margin-top:8px;">
+          <button type="button" class="be-btn" id="be-coord-export">导出笔记</button>
+          <button type="button" class="be-btn" id="be-coord-import">导入笔记</button>
+          <button type="button" class="be-btn danger" id="be-coord-clear">清空笔记</button>
+        </div>
+        ${hint('整楼收藏快照与标签直接保存在酒馆数据目录（be-coord-*.json），电脑与手机实时同步。')}
       </div>
 
       <div class="be-sec">
@@ -11678,9 +11615,9 @@ $(() => {
         ${hint('下载无响应时可改用弹图长按。')}
       </div>
 
-      <div class="be-sec">
+      <div class="be-sec" id="be-data-sec">
         <h4>数据</h4>
-        <div class="be-subh">笔记</div>
+        <div class="be-subh">摘抄</div>
         <div class="be-row" style="gap:6px;">
           <button class="be-btn" id="be-export-all">导出全部</button>
           <button class="be-btn" id="be-import-all">导入</button>
@@ -11690,24 +11627,20 @@ $(() => {
           <button class="be-btn" id="be-export-md">导出为 Markdown / txt</button>
         </div>
         ${hint('「导出全部」为 JSON 备份，可重新导入。Markdown / txt 用于阅读，不可导入。')}
-        <div class="be-subh">酒馆数据目录</div>
-        <div class="be-row">
-          <label style="flex:1;">同步备份到酒馆数据目录</label>
-          ${toggleHtml('be-dir-sync', settings.dataDirSync !== false)}
+        <div class="be-subh">酒馆数据目录（直连模式）</div>
+        <div class="be-row" style="gap:6px;flex-wrap:wrap;">
+          <button class="be-btn" id="be-dir-reload">立即重新拉取</button>
+          <button class="be-btn" id="be-dir-backup">保存历史快照</button>
+          <button class="be-btn" id="be-dir-restore">恢复历史快照</button>
         </div>
-        ${settings.dataDirSync !== false ? `
-        <div class="be-row" style="gap:6px;">
-          <button class="be-btn" id="be-dir-backup">立即备份</button>
-          <button class="be-btn" id="be-dir-restore">从备份恢复</button>
-        </div>
-        <div class="be-row be-hint"><span id="be-dir-status">${(() => { const m = mirrorMeta(); return m.lastErr ? '上次同步失败：' + escapeHtml(m.lastErr) : (m.lastOk ? '上次同步：' + formatDateTime(m.lastOk) : '还没有同步过'); })()}</span></div>` : ''}
-        ${hint('数据仍保存在浏览器中，同时备份到酒馆 data/用户名/user/files/（笔记、设置、上传的图片），用于清除缓存或更换浏览器后恢复。')}
+        <div class="be-row be-hint"><span id="be-dir-status">${(() => { const m = mirrorMeta(); return m.lastErr ? '上次读写失败：' + escapeHtml(m.lastErr) : (m.lastOk ? '直连正常 · 最近同步：' + formatDateTime(m.lastOk) : '直连酒馆数据目录（user/files/）'); })()}</span></div>
+        ${hint('全部设置、摘抄、笔记与上传图片均直接读写酒馆数据目录，不依赖浏览器本地存储，电脑与手机切换即同步。')}
         <div class="be-subh">模板 · 字体 · 配色</div>
         <div class="be-row" style="gap:6px;">
           <button class="be-btn" id="be-export-bundle">打包导出</button>
           <button class="be-btn" id="be-import-bundle">批量导入</button>
         </div>
-        ${hint('包含导入的模板、字体和保存的配色，不含笔记。')}
+        ${hint('包含导入的模板、字体和保存的配色，不含摘抄与笔记。')}
       </div>
 
       <div class="be-sec">
@@ -12222,40 +12155,96 @@ $(() => {
       });
     });
     body.querySelector('#be-export-md')?.addEventListener('click', () => openNotesExportSheet(''));
-    body.querySelector('#be-dir-sync')?.addEventListener('change', e => {
-      settings.dataDirSync = e.target.checked;
+    body.querySelector('#be-coord-inline')?.addEventListener('change', e => {
+      settings.coordInlineBtn = e.target.checked;
       saveSettings(settings);
-      if (settings.dataDirSync) mirrorBackupNow('risky').then(() => renderSettings()).catch(e2 => { mirrorFailed(e2); renderSettings(); });
-      else renderSettings();
+      coordFeature?.scanButtons?.();
+    });
+    body.querySelector('#be-coord-menu')?.addEventListener('change', e => {
+      settings.coordMenuBtn = e.target.checked;
+      saveSettings(settings);
+      coordFeature?.scanButtons?.();
+    });
+    body.querySelector('#be-coord-export')?.addEventListener('click', async () => {
+      try {
+        const bundle = await coordStore.exportBundle();
+        const blob = new mainWin.Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+        const url = mainWin.URL.createObjectURL(blob);
+        const a = mainDoc.createElement('a');
+        a.href = url;
+        a.download = `book-excerpt-coord-${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+        setTimeout(() => { try { mainWin.URL.revokeObjectURL(url); } catch (e) {} }, 1500);
+        toast(`已导出 ${bundle.items.length} 条楼层笔记`, 'success');
+      } catch (err) {
+        toast('导出笔记失败：' + (err?.message || err), 'error');
+      }
+    });
+    body.querySelector('#be-coord-import')?.addEventListener('click', () => {
+      const input = mainDoc.createElement('input');
+      input.type = 'file';
+      input.accept = '.json,application/json';
+      input.addEventListener('change', async () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        try {
+          const parsed = JSON.parse(await file.text());
+          const items = Array.isArray(parsed?.items) ? parsed.items : [];
+          const tags = Array.isArray(parsed?.tags) ? parsed.tags : [];
+          const res = await coordStore.importBatch({ tags, items, overwrite: false });
+          await coordFeature.refreshSavedKeys({ force: true });
+          coordUI.refresh();
+          toast(`已导入 ${res.importedItems} 条笔记、${res.importedTags} 个标签`, 'success');
+        } catch (err) {
+          toast('导入笔记失败：' + (err?.message || err), 'error');
+        }
+      });
+      input.click();
+    });
+    body.querySelector('#be-coord-clear')?.addEventListener('click', async () => {
+      if (!(await beConfirm({ text: '确定清空所有楼层笔记与标签？此操作不可恢复。', okText: '清空' })).ok) return;
+      try {
+        await coordStore.clearAll();
+        await coordFeature.refreshSavedKeys({ force: true });
+        coordUI.refresh();
+        toast('已清空所有楼层笔记', 'success');
+      } catch (err) {
+        toast('清空笔记失败：' + (err?.message || err), 'error');
+      }
+    });
+    body.querySelector('#be-dir-reload')?.addEventListener('click', async (e) => {
+      e.target.disabled = true;
+      try { await reloadAllFromTavernDir({ silent: false }); } catch (err) { _mirrorWarned = false; mirrorFailed(err); }
+      renderSettings();
     });
     body.querySelector('#be-dir-backup')?.addEventListener('click', async (e) => {
       e.target.disabled = true;
-      try { await mirrorBackupNow('manual'); toast('已备份到酒馆数据目录', 'success'); } catch (err) { _mirrorWarned = false; mirrorFailed(err); }
+      try { await mirrorBackupNow('manual'); toast('已保存快照到酒馆数据目录', 'success'); } catch (err) { _mirrorWarned = false; mirrorFailed(err); }
       renderSettings();
     });
     body.querySelector('#be-dir-restore')?.addEventListener('click', async () => {
       let remote, stamp = null;
-      try { remote = await mirrorFetchAll(); stamp = await mirrorFetch(MIRROR_STAMP).catch(() => null); } catch (err) { toast('读取备份失败：' + (err?.message || err), 'error'); return; }
+      try { remote = await mirrorFetchAll(); stamp = await mirrorFetch(MIRROR_STAMP).catch(() => null); } catch (err) { toast('读取快照失败：' + (err?.message || err), 'error'); return; }
       const hist = ((stamp && Array.isArray(stamp.history) && stamp.history) || mirrorMeta().history || []).slice(0, HIST_MAX);
-      if (!remote.notes && !remote.settings && !hist.length) { toast('酒馆数据目录里还没有备份', 'info'); return; }
+      if (!remote.notes && !remote.settings && !hist.length) { toast('酒馆数据目录里还没有历史快照', 'info'); return; }
       let pick = 'latest';
       if (hist.length) {
         const lines = [];
         if (remote.notes || remote.settings) lines.push(`最新：${describeBackup(remote)}`);
-        hist.forEach((h, i) => lines.push(`历史 ${i + 1}：${h.count || 0} 条笔记，保存于 ${formatDateTime(h.savedAt)}`));
+        hist.forEach((h, i) => lines.push(`历史 ${i + 1}：${h.count || 0} 条摘抄，保存于 ${formatDateTime(h.savedAt)}`));
         const opts = (remote.notes || remote.settings ? [{ v: 'latest', label: '最新', primary: true }] : []).concat(hist.map((h, i) => ({ v: 'h' + h.n, label: `历史 ${i + 1}` })));
-        const r = await beChoose({ title: '从数据目录恢复', text: lines.join('\n'), options: opts });
+        const r = await beChoose({ title: '从历史快照恢复', text: lines.join('\n'), options: opts });
         if (!r.v) return;
         pick = r.v;
       }
       if (pick !== 'latest') {
         const h = await mirrorFetch(MIRROR_HIST(Number(pick.slice(1)))).catch(() => null);
-        if (!h || h.app !== 'book-excerpt') { toast('读取这份历史备份失败', 'error'); return; }
+        if (!h || h.app !== 'book-excerpt') { toast('读取这份历史快照失败', 'error'); return; }
         remote = { notes: h.notes || null, settings: h.settings || null };
       }
-      if (!(await beConfirm({ text: `用这份备份（${describeBackup(remote)}）覆盖当前浏览器的笔记和设置？`, okText: '覆盖' })).ok) return;
+      if (!(await beConfirm({ text: `用这份快照（${describeBackup(remote)}）恢复当前摘抄和设置？`, okText: '恢复' })).ok) return;
       await mirrorRestore(remote);
-      toast('已从酒馆数据目录恢复', 'success');
+      toast('已从历史快照恢复', 'success');
       renderSettings();
     });
     body.querySelector('#be-export-all')?.addEventListener('click', exportNotes);
@@ -12263,8 +12252,8 @@ $(() => {
     body.querySelector('#be-export-bundle')?.addEventListener('click', exportTemplateBundle);
     body.querySelector('#be-import-bundle')?.addEventListener('click', importTemplateBundle);
     body.querySelector('#be-clear-all')?.addEventListener('click', async () => {
-      if (!(await beConfirm({ text: '确定清空所有笔记？此操作不可恢复。', okText: '清空' })).ok) return;
-      mainWin.localStorage.removeItem(LS_NOTES);
+      if (!(await beConfirm({ text: '确定清空所有摘抄？此操作不可恢复。', okText: '清空' })).ok) return;
+      saveNotes({});
       mainDoc.querySelectorAll('.be-highlight').forEach(span => {
         const p = span.parentNode;
         while (span.firstChild) p.insertBefore(span.firstChild, span);
@@ -12272,6 +12261,9 @@ $(() => {
       });
       toast('已清空', 'success');
     });
+    if (settingsGroup === 'general') {
+      try { _mountLegacyMigrationUI?.(body.querySelector('#be-data-sec')?.parentElement || body); } catch (e) {}
+    }
   }
 
   // 防抖刷新列表区（input 节点保持不动，输入法不会被关）
@@ -12283,13 +12275,13 @@ $(() => {
     const keys = Object.keys(notes).filter(k => notes[k].items.some(it => it.type !== 'excerpt'));
     const totalNotes = keys.reduce((s, k) => s + notes[k].items.filter(it => it.type !== 'excerpt').length, 0);
     if (!keys.length) {
-      body.innerHTML = `<div class="be-empty">还没有笔记<br><span style="font-size:11px;">在聊天中选中文字即可创建划线或想法</span></div>`;
+      body.innerHTML = `<div class="be-empty">还没有摘抄<br><span style="font-size:11px;">在聊天中选中文字即可创建划线或想法</span></div>`;
       return;
     }
     // 只渲染头部 + 搜索框 + 列表容器；列表内容单独 fill
     body.innerHTML = `
       <div style="font-size:12px;opacity:0.6;margin-bottom:10px;text-align:center;letter-spacing:0.1em;">
-        ${totalNotes} 条笔记 · 留在了 ${keys.length} 个角色身上
+        ${totalNotes} 条摘抄 · 留在了 ${keys.length} 个角色身上
       </div>
       <div class="be-search">
         <input type="text" id="be-search" placeholder="搜索文字或想法..." value="${escapeHtml(searchKey)}">
@@ -16533,35 +16525,86 @@ $(() => {
     try { mainWin.dispatchEvent(new mainWin.CustomEvent('book-excerpt:ready', { detail: { version: VERSION, apiVersion: API_VERSION } })); } catch (e) {}
   }
 
+  // ---------- 笔记（楼层收藏 / 坐标）模块初始化 ----------
+  function injectCoordStyle() {
+    let el = mainDoc.getElementById('be-coord-style');
+    if (!el) {
+      el = mainDoc.createElement('style');
+      el.id = 'be-coord-style';
+      mainDoc.head.appendChild(el);
+    }
+    el.textContent = buildCoordStyle();
+  }
+  const coordStore = createCoordStore({ win: mainWin });
+  let coordFeature = null;
+  const coordUI = createCoordUI({
+    win: mainWin,
+    doc: mainDoc,
+    repository: coordStore,
+    confirm: beConfirm,
+    toast,
+    getTheme: () => (mainDoc.body?.classList?.contains('be-light-theme') ? 'light' : 'dark'),
+    onAfterDelete: (itemId) => coordFeature?.clearMarkerForDeletedItem?.(itemId),
+  });
+  coordFeature = createCoordFeature({
+    win: mainWin,
+    doc: mainDoc,
+    repository: coordStore,
+    ui: coordUI,
+    getSettings: () => settings,
+    toast,
+  });
+
+  // [LEGACY-MIGRATION:START] 一次性迁移模块可选挂载点（后续确认不再需要时，删除本区块与 modules/legacy-migration.js 即可干净剥离）
+  let _legacyMigMod = null;
+  let _mountLegacyMigrationUI = null;
+  async function initLegacyMigrationHook() {
+    try {
+      _legacyMigMod = await import(new URL('./modules/legacy-migration.js', import.meta.url).href);
+      coordFeature.setLegacyMarkerAdapter(_legacyMigMod.createLegacyMarkerAdapter());
+      _mountLegacyMigrationUI = (container) => {
+        if (!container || container.querySelector('#be-legacy-migration-sec')) return;
+        _legacyMigMod.renderLegacyMigrationSection({
+          container, win: mainWin, coordStore, coordFeature, coordUI,
+          version: VERSION, files: MIRROR_FILES, imgPrefix: MIRROR_IMG_PREFIX,
+          onReloadRemote: () => reloadAllFromTavernDir({ silent: true }),
+          confirm: beConfirm, toast,
+        });
+      };
+      const bRes = await _legacyMigMod.migrateLegacyBookExcerptBrowserData({
+        win: mainWin, version: VERSION, files: MIRROR_FILES, imgPrefix: MIRROR_IMG_PREFIX, force: false,
+      }).catch(() => null);
+      if (bRes && !bRes.skipped) toast('已将本机旧版书摘数据迁移至酒馆数据目录', 'success');
+      const cRes = await _legacyMigMod.migrateLegacyCoordinates({ win: mainWin, coordStore, force: false }).catch(() => null);
+      if (cRes && !cRes.skipped && !cRes.empty && (cRes.importedItems > 0 || cRes.importedTags > 0)) {
+        toast(`已无感迁移 ${cRes.importedItems} 条构画坐标笔记与 ${cRes.importedTags} 个标签`, 'success');
+      }
+    } catch (e) {}
+  }
+  // [LEGACY-MIGRATION:END]
+
   // ---------- 启动 ----------
   injectStyle();
+  injectCoordStyle();
   installPublicApi();
   try { loadReaderStore(); } catch (e) { console.warn('[书摘] 承接器恢复失败', e); }
-  migrateImagesToIdb();
-  fixMisimportedTemplates();
-  // v1.6.0：旧「自由排版」（按坐标摆的画布）换成了新的版式模板，旧草稿和开关一并清掉
-  try {
-    mainWin.localStorage.removeItem(`${SCRIPT_ID}:canvases`);
-    if ('freeformEnabled' in settings || 'freeformTemplates' in settings) {
-      delete settings.freeformEnabled; delete settings.freeformTemplates;
-      saveSettings(settings);
-    }
-    if ((settings.layoutTemplates || []).some(t => t && t.v !== 2)) {
-      settings.layoutTemplates.forEach(t => layEnsureV2(t));
-      saveSettings(settings);
-    }
-  } catch (e) {}
-  // 网络字体样式表：启动约 4 秒后浏览器空闲时以低优先级加载（第一次打开书摘界面时若还没加载会立即加载）
+  coordFeature.init();
+
+  // 切后台或关闭页面时尽力刷盘未落盘的改动
+  mainWin.addEventListener('pagehide', () => { flushRemoteWrites().catch(() => {}); });
+  mainDoc.addEventListener('visibilitychange', () => {
+    if (mainDoc.visibilityState === 'hidden') flushRemoteWrites().catch(() => {});
+  });
+
+  // 网络字体样式表：启动约 4 秒后浏览器空闲时以低优先级加载
   setTimeout(() => {
     const go = () => { try { loadFontStylesheets(); } catch (e) {} };
     if (mainWin.requestIdleCallback) mainWin.requestIdleCallback(go, { timeout: 4000 }); else go();
   }, 4000);
   applyMotionStyle();
-  // 应用「有想法划线提升明度」class
   if (settings.thoughtBoost) {
     try { mainDoc.body.classList.add('be-thought-boost'); } catch (e) {}
   }
-  // 完整样式：启动 15 秒后浏览器空闲时补上（之前打开过书摘界面就已经补过了）
   setTimeout(() => {
     if (mainWin.requestIdleCallback) mainWin.requestIdleCallback(() => ensureFullStyle(), { timeout: 10000 }); else ensureFullStyle();
   }, 15000);
@@ -16575,17 +16618,26 @@ $(() => {
 
   setTimeout(() => {
     injectMenuEntry();
-    restoreHighlights();
-    // 启动后多次重试，覆盖 ST 慢渲染场景
-    setTimeout(restoreHighlights, 1500);
-    setTimeout(restoreHighlights, 3000);
+    // 启动核心流程：先等酒馆请求头就绪 → 执行一次性无感迁移（若挂载）→ 从酒馆数据目录加载全部摘抄/设置/笔记
+    (async () => {
+      try {
+        await waitForTavernHeaders(mainWin, 12000);
+        if (typeof initLegacyMigrationHook === 'function') await initLegacyMigrationHook();
+        await reloadAllFromTavernDir({ silent: true });
+        await migrateImagesToIdb();
+        fixMisimportedTemplates();
+        if ((settings.layoutTemplates || []).some(t => t && t.v !== 2)) {
+          settings.layoutTemplates.forEach(t => layEnsureV2(t));
+          saveSettings(settings);
+        }
+        restoreHighlights();
+        setTimeout(restoreHighlights, 1200);
+        setTimeout(() => { try { maybeDailyReview(); } catch (e) {} }, 2000);
+      } catch (e) {
+        mirrorFailed(e);
+      }
+    })();
     toast(`${SCRIPT_NAME} v${VERSION} 已加载`, 'success');
-    setTimeout(() => { try { maybeDailyReview(); } catch (e) {} }, 2500);
-    // 数据目录检查放到酒馆启动加载之后、浏览器空闲时再做，不和酒馆抢网络和主线程
-    setTimeout(() => {
-      const go = () => mirrorStartupCheck().catch(e => console.warn('[书摘] 数据目录检查失败', e));
-      if (mainWin.requestIdleCallback) mainWin.requestIdleCallback(go, { timeout: 6000 }); else go();
-    }, 8000);
   }, 800);
 
   // 消息渲染后重新还原划线

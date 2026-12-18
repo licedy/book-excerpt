@@ -1,12 +1,13 @@
 {
   "name": "book-excerpt-tauritavern",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "private": true,
+  "type": "module",
   "description": "SillyTavern / TauriTavern native book-excerpt extension (personal fork)",
   "scripts": {
     "dev": "node preview/server.mjs",
     "start": "node preview/server.mjs",
     "build": "node -e \"console.log('Pure native extension: no build step required.')\"",
-    "lint": "node --check index.js && node --check preview/server.mjs"
+    "lint": "node --check index.js && node --check modules/tavern-storage.js && node --check modules/coord-schema.js && node --check modules/coord-store.js && node --check modules/coord-ui.js && node --check modules/coord-feature.js && node --check modules/legacy-migration.js && node --check preview/server.mjs"
   }
 }

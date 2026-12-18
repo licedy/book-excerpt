@@ -93,22 +93,22 @@
     <section class="card">
       <div class="head">
         <h1 id="plugin-name">书摘</h1>
-        <span class="ver" id="plugin-version">v1.6.1</span>
+        <span class="ver" id="plugin-version">v1.7.0</span>
       </div>
       <p class="desc">
-        面向 SillyTavern / TauriTavern 的纯原生聊天划线、想法记录与书摘卡片导出扩展插件（个人二改自用版）。
+        面向 SillyTavern / TauriTavern 的纯原生聊天划线摘抄、楼层坐标笔记与书摘卡片导出扩展插件（个人二改自用版）。
       </p>
       <div class="meta">
-        入口文件：<code id="plugin-entry">index.js</code> · 运行模式：纯原生 JS 免编译 · 本页仅为静态发布说明页，不含插件业务逻辑。
+        入口文件：<code id="plugin-entry">index.js</code> · 运行模式：纯原生 JS 免编译 · 存储方案：纯酒馆数据目录直连
       </div>
     </section>
 
     <section class="card">
       <h2>最近更新记录</h2>
-      <pre class="changelog" id="changelog-content">## [1.6.1] - 2026-12-18
-- 建立个人二改基线仓库与开发总规则（DEV_RULES.md）。
-- 清洗并重写 README.md，重置 CHANGELOG.md。
-- 新增零依赖静态发布说明页（/preview/）。</pre>
+      <pre class="changelog" id="changelog-content">## [1.7.0] - 2026-12-18
+- 全插件存储改为纯酒馆数据目录（user/files/）直连，彻底脱离浏览器本地缓存，支持多端切换。
+- 主面板页签调整为「摘抄｜笔记｜设置」，完整移植构画坐标收藏、多回复识别、标签管理与独立阅读器。
+- 新增独立可剥离的一次性数据迁移模块（modules/legacy-migration.js）。</pre>
     </section>
 
     <div class="foot">
