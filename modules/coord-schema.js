@@ -15,7 +15,7 @@ export function normalizeId(value) {
 }
 
 export function emptyIndex() {
-  return { version: COORD_SCHEMA_VERSION, items: [], tags: [] };
+  return { version: COORD_SCHEMA_VERSION, items: [], tags: [], chatNotes: {} };
 }
 
 export function normalizeMeta(item) {
@@ -28,6 +28,7 @@ export function normalizeMeta(item) {
     messageId: item.messageId ?? null,
     floorIndex: item.floorIndex ?? null,
     textPreview: String(item.textPreview || ''),
+    note: String(item.note || ''),
     ts: Number(item.ts) || 0,
     bytes: Number(item.bytes) || 0,
     tags: Array.isArray(item.tags) ? item.tags.map(String) : [],
@@ -41,6 +42,12 @@ export function normalizeMeta(item) {
 
 export function normalizeIndex(value) {
   if (!value || typeof value !== 'object' || !Array.isArray(value.items)) return null;
+  const rawChatNotes = value.chatNotes && typeof value.chatNotes === 'object' ? value.chatNotes : {};
+  const chatNotes = {};
+  for (const [k, v] of Object.entries(rawChatNotes)) {
+    const val = String(v ?? '').trim();
+    if (k && val) chatNotes[String(k)] = val;
+  }
   return {
     ...value,
     version: Number(value.version) || COORD_SCHEMA_VERSION,
@@ -52,6 +59,7 @@ export function normalizeIndex(value) {
         color: TAG_PALETTE.includes(String(tag.color)) ? String(tag.color) : 'slate',
       }))
       : [],
+    chatNotes,
   };
 }
 
@@ -73,6 +81,7 @@ export function toMeta(item) {
     messageId: item?.messageId,
     floorIndex: item?.floorIndex,
     textPreview: item?.textPreview,
+    note: item?.note,
     ts: item?.ts,
     bytes: itemBytes(item),
     tags: item?.tags,

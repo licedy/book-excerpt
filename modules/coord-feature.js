@@ -179,6 +179,7 @@ export function createCoordFeature({
         floorIndex: Number.isFinite(+source.mid) ? +source.mid : null,
         html,
         textPreview: preview,
+        note: String(picked.note || '').trim(),
         ts: Date.now(),
         tags: [...tagIds],
       };

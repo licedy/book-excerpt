@@ -174,13 +174,35 @@ export function createCoordStore({ win = window, warnBytes = COORD_SIZE_WARN_BYT
       item.tags = Array.isArray(tags) ? [...new Set(tags.map(String))] : [];
       await addItemUnlocked(item);
     }),
+    setItemNote: (id, note) => serial(async () => {
+      const item = await api.getItem(id);
+      if (!item) return null;
+      item.note = String(note ?? '').trim();
+      return await addItemUnlocked(item);
+    }),
+    setChatNote: (bucketKey, note, fallbackKeys = []) => serial(async () => {
+      const key = String(bucketKey || '').trim();
+      if (!key) return '';
+      const idx = cloneIndex(await readIndex());
+      if (!idx.chatNotes || typeof idx.chatNotes !== 'object') idx.chatNotes = {};
+      const val = String(note ?? '').trim();
+      for (const fk of fallbackKeys || []) {
+        if (fk && fk !== key) delete idx.chatNotes[String(fk)];
+      }
+      if (val) idx.chatNotes[key] = val;
+      else delete idx.chatNotes[key];
+      await saveIndex(idx);
+      return val;
+    }),
     async findItemIdsByFloor(chatId, floor) {
       return (await readIndex()).items
         .filter(item => item.kind !== SPACE_NOTE_KIND && String(item.chatId) === String(chatId) && (Number(item.messageId) === Number(floor) || Number(item.floorIndex) === Number(floor)))
         .map(item => item.id);
     },
     async listByChat() {
-      const items = await api.getAllItems();
+      const idx = await readIndex();
+      const chatNotes = idx.chatNotes || {};
+      const items = idx.items.map(item => ({ ...item, html: '' }));
       const noteChats = new Set(items.filter(item => item.kind === SPACE_NOTE_KIND).map(item => String(item.chatId)));
       const buckets = new Map();
       for (const item of items) {
@@ -188,10 +210,12 @@ export function createCoordStore({ win = window, warnBytes = COORD_SIZE_WARN_BYT
           ? `h:${item.chatIdHash}`
           : `c:${item.chatId || '(unknown)'}`;
         const bucket = buckets.get(key) || {
+          bucketKey: key,
           chatId: item.chatId,
           chatIdHash: item.chatIdHash ?? null,
           chatName: item.chatName || '(未命名聊天)',
           charName: item.charName || '',
+          chatNote: '',
           items: [],
           latestTs: 0,
         };
@@ -207,6 +231,7 @@ export function createCoordStore({ win = window, warnBytes = COORD_SIZE_WARN_BYT
       return [...buckets.values()]
         .map(bucket => ({
           ...bucket,
+          chatNote: chatNotes[bucket.bucketKey] || chatNotes[`c:${bucket.chatId || '(unknown)'}`] || '',
           count: bucket.items.length,
           items: bucket.items.sort((a, b) => (Number(b.floorIndex) || 0) - (Number(a.floorIndex) || 0) || b.ts - a.ts),
         }))
@@ -288,9 +313,16 @@ export function createCoordStore({ win = window, warnBytes = COORD_SIZE_WARN_BYT
       }
       return hit.length;
     }),
-    // 批量导入（供 JSON 导入和一次性迁移模块复用，原子化合并标签和条目）
-    importBatch: ({ tags = [], items = [], overwrite = false } = {}) => serial(async () => {
+    // 批量导入（供 JSON 导入和一次性迁移模块复用，原子化合并标签、档备注和条目）
+    importBatch: ({ tags = [], items = [], chatNotes = {}, overwrite = false } = {}) => serial(async () => {
       const idx = cloneIndex(await readIndex());
+      if (!idx.chatNotes || typeof idx.chatNotes !== 'object') idx.chatNotes = {};
+      if (chatNotes && typeof chatNotes === 'object') {
+        for (const [k, v] of Object.entries(chatNotes)) {
+          const val = String(v ?? '').trim();
+          if (k && val && (overwrite || !idx.chatNotes[k])) idx.chatNotes[k] = val;
+        }
+      }
       const tagIdMap = new Map();
       let importedTags = 0;
       for (const t of tags) {
@@ -318,7 +350,7 @@ export function createCoordStore({ win = window, warnBytes = COORD_SIZE_WARN_BYT
         const mappedTags = Array.isArray(raw.tags)
           ? [...new Set(raw.tags.map(tid => tagIdMap.get(String(tid)) || String(tid)).filter(Boolean))]
           : [];
-        const nextItem = { ...raw, id, tags: mappedTags };
+        const nextItem = { ...raw, id, tags: mappedTags, note: String(raw.note || '') };
         await uploadJson(win, fileNameOf(id), nextItem);
         const meta = toMeta(nextItem);
         if (existingPos < 0) idx.items.push(meta);
@@ -340,6 +372,7 @@ export function createCoordStore({ win = window, warnBytes = COORD_SIZE_WARN_BYT
         version: idx.version || 1,
         exportedAt: Date.now(),
         tags: idx.tags,
+        chatNotes: idx.chatNotes || {},
         items,
       };
     },

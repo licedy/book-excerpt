@@ -16,7 +16,7 @@ $(() => {
 
   const SCRIPT_ID = 'book-excerpt';
   const SCRIPT_NAME = '书摘';
-  const VERSION = '1.7.0';
+  const VERSION = '1.7.1';
   // 本次脚本实例的代号。酒馆助手可能在不刷新页面的情况下重建脚本 iframe（热更新/切聊天等），
   // 旧 iframe realm 一死，父文档里常驻 UI 绑的旧监听器就会静默失效（闭包里的 setTimeout 永远不回调）。
   // 所有常驻父文档的 UI 都打上 data-be-gen 标记：发现标记不是本实例就拆掉重建，杜绝"僵尸监听器"。
@@ -12191,7 +12191,8 @@ $(() => {
           const parsed = JSON.parse(await file.text());
           const items = Array.isArray(parsed?.items) ? parsed.items : [];
           const tags = Array.isArray(parsed?.tags) ? parsed.tags : [];
-          const res = await coordStore.importBatch({ tags, items, overwrite: false });
+          const chatNotes = parsed?.chatNotes && typeof parsed.chatNotes === 'object' ? parsed.chatNotes : {};
+          const res = await coordStore.importBatch({ tags, items, chatNotes, overwrite: false });
           await coordFeature.refreshSavedKeys({ force: true });
           coordUI.refresh();
           toast(`已导入 ${res.importedItems} 条笔记、${res.importedTags} 个标签`, 'success');

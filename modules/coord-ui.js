@@ -139,6 +139,21 @@ export function buildCoordStyle() {
     }
     .be-coord-card-ts { font-size: 11px; color: var(--be-panel-sub); opacity: 0.65; }
 
+    /* 档备注（聊天卡片副标题）与楼层备注（楼层卡片顶栏中间） */
+    .be-coord-remark {
+      display: inline-flex; align-items: center; gap: 5px;
+      max-width: 100%; min-width: 0;
+      padding: 2px 7px 2px 0; border-radius: 6px;
+      border: none; background: transparent;
+      font-size: 12px; font-family: inherit; text-align: left;
+      cursor: pointer; transition: color 0.15s ease, opacity 0.15s ease;
+    }
+    .be-coord-remark i { font-size: 11px; flex-shrink: 0; opacity: 0.7; }
+    .be-coord-remark span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .be-coord-remark.has-val { color: var(--be-panel-fg); opacity: 0.86; font-weight: 500; }
+    .be-coord-remark.is-empty { color: var(--be-panel-sub); opacity: 0.56; }
+    .be-coord-remark:hover { color: var(--be-accent); opacity: 1; }
+
     /* 楼层收藏卡片 */
     .be-coord-item-card {
       width: 100%; text-align: left;
@@ -151,10 +166,28 @@ export function buildCoordStyle() {
     }
     .be-coord-item-card:hover { background: var(--be-panel-row-bg-hover); border-color: var(--be-panel-border); }
     .be-coord-item-top {
-      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      display: flex; align-items: center; gap: 8px; min-width: 0;
     }
     .be-coord-item-floor {
-      font-size: 12px; font-weight: 600; color: var(--be-accent);
+      font-size: 12px; font-weight: 600; color: var(--be-accent); flex-shrink: 0;
+    }
+    .be-coord-inline-remark {
+      flex: 1; min-width: 0;
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 6px; border-radius: 7px;
+      border: none; background: transparent;
+      font-size: 12px; font-family: inherit; text-align: left;
+      cursor: pointer; transition: background-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+    }
+    .be-coord-inline-remark i { font-size: 10px; flex-shrink: 0; opacity: 0.65; }
+    .be-coord-inline-remark span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .be-coord-inline-remark.has-val {
+      color: var(--be-panel-fg); opacity: 0.85; font-weight: 500;
+      background: var(--be-panel-divider);
+    }
+    .be-coord-inline-remark.is-empty { color: var(--be-panel-sub); opacity: 0.52; }
+    .be-coord-inline-remark:hover {
+      color: var(--be-accent); opacity: 1; background: var(--be-accent-soft);
     }
     .be-coord-item-tags { display: flex; flex-wrap: wrap; gap: 4px; }
     .be-coord-item-preview {
@@ -162,7 +195,24 @@ export function buildCoordStyle() {
       display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
       word-break: break-word;
     }
-    .be-coord-item-ts { font-size: 11px; color: var(--be-panel-sub); opacity: 0.65; }
+    .be-coord-item-ts { font-size: 11px; color: var(--be-panel-sub); opacity: 0.65; flex-shrink: 0; }
+    .be-coord-chat-note-bar {
+      display: flex; align-items: center; gap: 6px;
+      padding: 6px 10px; border-radius: 10px;
+      background: var(--be-panel-row-bg); border: 1px solid var(--be-panel-border);
+      font-size: 12px; color: var(--be-panel-fg);
+    }
+    .be-coord-chat-note-bar .be-coord-remark { flex: 1; padding: 0; }
+    .be-coord-full-note {
+      display: flex; align-items: center; gap: 8px;
+      padding: 8px 12px; border-radius: 10px;
+      background: var(--be-panel-row-bg); border: 1px solid var(--be-panel-border);
+      font-size: 12px; color: var(--be-panel-fg);
+    }
+    .be-coord-full-note-text {
+      flex: 1; min-width: 0; word-break: break-word; line-height: 1.5;
+    }
+    .be-coord-full-note-text.is-empty { color: var(--be-panel-sub); opacity: 0.65; }
 
     /* 历史便签卡片（兼容构画 space-note） */
     .be-coord-note-card {
@@ -372,6 +422,7 @@ export function createCoordUI({
         </span>
       </div>
       <div class="be-coord-fs-body">
+        ${item.note ? `<div class="be-coord-full-note"><i class="fa-regular fa-note-sticky" style="opacity:0.7;"></i><span class="be-coord-full-note-text">${esc(item.note)}</span></div>` : ''}
         ${(item.tags || []).length ? `<div class="be-coord-full-tags">${tagChipsHtml(item.tags, tagsMap)}</div>` : ''}
         <div class="be-coord-full-host" id="be-coord-fs-host">${isNote ? `<div class="be-coord-note-text" style="padding:14px 16px;">${renderSpaceNoteHtml(item.text)}</div>` : ''}</div>
         <div class="be-coord-full-ts">收藏于 ${esc(formatTs(item.ts))}</div>
@@ -512,17 +563,20 @@ export function createCoordUI({
       .filter(b => b.items.length);
 
     const cards = filtered.map(b => `
-      <button type="button" class="be-coord-card" data-chatid="${esc(b.chatId ?? '')}">
+      <div class="be-coord-card" role="button" tabindex="0" data-chatid="${esc(b.chatId ?? '')}" data-bucket-key="${esc(b.bucketKey || '')}">
         <span class="be-coord-card-icon"><i class="fa-regular fa-comments"></i></span>
         <span class="be-coord-card-main">
           <span class="be-coord-card-name">${esc(b.chatName || '(未命名聊天)')}</span>
-          <span class="be-coord-card-sub">${esc(b.charName || '')}</span>
+          <button type="button" class="be-coord-remark${b.chatNote ? ' has-val' : ' is-empty'}" data-act="edit-chat-note" data-bucket-key="${esc(b.bucketKey || '')}" data-chat-id="${esc(b.chatId ?? '')}" data-chat-name="${esc(b.chatName || '')}" data-note-val="${esc(b.chatNote || '')}" title="${b.chatNote ? '点击修改档备注' : '点击添加档备注'}">
+            <i class="fa-regular fa-pen-to-square"></i>
+            <span>${b.chatNote ? esc(b.chatNote) : '添加档备注…'}</span>
+          </button>
         </span>
         <span class="be-coord-card-meta">
           <span class="be-coord-card-count">${b.count} 条</span>
           <span class="be-coord-card-ts">${esc(formatTs(b.latestTs))}</span>
         </span>
-      </button>
+      </div>
     `).join('');
 
     mountEl.innerHTML = `<div class="be-coord-wrap">
@@ -555,9 +609,13 @@ export function createCoordUI({
       return `<article class="be-coord-note-card" data-note-id="${esc(it.id)}">
         <div class="be-coord-note-head">
           <span class="be-coord-note-badge">便签</span>
-          <span class="be-coord-item-tags">${tagChipsHtml(it.tags, tagsMap)}</span>
-          <span class="be-coord-item-ts" style="margin-left:auto;">${esc(formatTs(it.ts))}</span>
+          <button type="button" class="be-coord-inline-remark${it.note ? ' has-val' : ' is-empty'}" data-act="edit-item-note" data-item-id="${esc(it.id)}" data-item-label="便签" data-note-val="${esc(it.note || '')}" title="${it.note ? '点击修改备注' : '点击添加备注'}">
+            <i class="fa-regular fa-pen-to-square"></i>
+            <span>${it.note ? esc(it.note) : '添加备注…'}</span>
+          </button>
+          <span class="be-coord-item-ts">${esc(formatTs(it.ts))}</span>
         </div>
+        ${(it.tags || []).length ? `<div class="be-coord-item-tags">${tagChipsHtml(it.tags, tagsMap)}</div>` : ''}
         <div class="be-coord-note-text" data-role="preview">${renderSpaceNoteHtml(it.textPreview + (expandable ? '…' : ''))}</div>
         ${expandable ? `<div class="be-coord-note-text" data-role="full" hidden></div>` : ''}
         <div class="be-coord-note-acts">
@@ -568,14 +626,18 @@ export function createCoordUI({
     });
 
     const floorCards = floors.map(it => `
-      <button type="button" class="be-coord-item-card" data-open-item="${esc(it.id)}">
+      <div class="be-coord-item-card" role="button" tabindex="0" data-open-item="${esc(it.id)}">
         <div class="be-coord-item-top">
           <span class="be-coord-item-floor">#${it.floorIndex ?? '?'} 楼</span>
+          <button type="button" class="be-coord-inline-remark${it.note ? ' has-val' : ' is-empty'}" data-act="edit-item-note" data-item-id="${esc(it.id)}" data-item-label="#${it.floorIndex ?? '?'} 楼" data-note-val="${esc(it.note || '')}" title="${it.note ? '点击修改备注' : '点击添加备注'}">
+            <i class="fa-regular fa-pen-to-square"></i>
+            <span>${it.note ? esc(it.note) : '添加备注…'}</span>
+          </button>
           <span class="be-coord-item-ts">${esc(formatTs(it.ts))}</span>
         </div>
         ${(it.tags || []).length ? `<div class="be-coord-item-tags">${tagChipsHtml(it.tags, tagsMap)}</div>` : ''}
         <div class="be-coord-item-preview">${esc(it.textPreview || '(无正文预览)')}</div>
-      </button>
+      </div>
     `);
 
     mountEl.innerHTML = `<div class="be-coord-wrap">
@@ -583,6 +645,12 @@ export function createCoordUI({
         <button type="button" class="be-coord-back" data-to="chats" data-char="${esc(bucket.charName || '')}" title="返回聊天列表"><i class="fa-solid fa-chevron-left"></i></button>
         <span class="be-coord-head-title">${esc(bucket.chatName || bucket.charName || '收藏')}</span>
         <span class="be-coord-head-count">${list.length} 条</span>
+      </div>
+      <div class="be-coord-chat-note-bar">
+        <button type="button" class="be-coord-remark${bucket.chatNote ? ' has-val' : ' is-empty'}" data-act="edit-chat-note" data-bucket-key="${esc(bucket.bucketKey || '')}" data-chat-id="${esc(bucket.chatId ?? '')}" data-chat-name="${esc(bucket.chatName || '')}" data-note-val="${esc(bucket.chatNote || '')}" title="${bucket.chatNote ? '点击修改档备注' : '点击添加档备注'}">
+          <i class="fa-regular fa-pen-to-square"></i>
+          <span>${bucket.chatNote ? esc(bucket.chatNote) : '给这个存档加个备注…'}</span>
+        </button>
       </div>
       ${errBanner()}
       ${filterBarHtml(tags, state.filter)}
@@ -631,6 +699,10 @@ export function createCoordUI({
         </span>
       </div>
       ${errBanner()}
+      <div class="be-coord-full-note">
+        <span class="be-coord-full-note-text${item.note ? '' : ' is-empty'}">${item.note ? esc(item.note) : '暂无备注'}</span>
+        <button type="button" class="be-mini-btn" data-act="edit-item-note" data-item-id="${esc(item.id)}" data-item-label="${esc(subtitle)}" data-note-val="${esc(item.note || '')}">${item.note ? '改备注' : '加备注'}</button>
+      </div>
       ${tagSection}
       <div class="be-coord-full-host" id="be-coord-full-host">${isNote ? `<div class="be-coord-note-text" style="padding:14px 16px;">${renderSpaceNoteHtml(item.text)}</div>` : ''}</div>
       <div class="be-coord-full-ts">收藏于 ${esc(formatTs(item.ts))}</div>
@@ -752,6 +824,180 @@ export function createCoordUI({
       return render();
     }
 
+    const actBtn = target.closest('[data-act]');
+    if (actBtn && mountEl.contains(actBtn)) {
+      e.stopPropagation();
+      const act = actBtn.getAttribute('data-act');
+
+      if (act === 'edit-chat-note') {
+        const bucketKey = actBtn.getAttribute('data-bucket-key') || '';
+        const chatId = actBtn.getAttribute('data-chat-id') || '';
+        const chatName = actBtn.getAttribute('data-chat-name') || '';
+        const current = actBtn.getAttribute('data-note-val') || '';
+        openRemarkModal({
+          title: '编辑档备注',
+          subtitle: chatName || '这个存档的用途或剧情备注',
+          value: current,
+          placeholder: '例如：主线一刷 / 番外线 / 某剧情分支…',
+        }).then(async nextVal => {
+          if (nextVal == null) return;
+          try {
+            await repository.setChatNote(bucketKey || `c:${chatId}`, nextVal, chatId ? [`c:${chatId}`] : []);
+            toast?.(nextVal ? '已保存档备注' : '已清空档备注', 'success');
+            await render();
+          } catch (err) {
+            toast?.(`保存档备注失败：${err?.message || err}`, 'error');
+          }
+        });
+        return;
+      }
+
+      if (act === 'edit-item-note') {
+        const itemId = actBtn.getAttribute('data-item-id') || '';
+        const label = actBtn.getAttribute('data-item-label') || '这条笔记';
+        const current = actBtn.getAttribute('data-note-val') || '';
+        if (!itemId) return;
+        openRemarkModal({
+          title: `编辑备注 · ${label}`,
+          subtitle: '简短记一下这楼的剧情看点或内容摘要',
+          value: current,
+          placeholder: '例如：初次告白 / 关键伏笔 / 搞笑互动…',
+        }).then(async nextVal => {
+          if (nextVal == null) return;
+          try {
+            await repository.setItemNote(itemId, nextVal);
+            toast?.(nextVal ? '已保存备注' : '已清空备注', 'success');
+            await render();
+          } catch (err) {
+            toast?.(`保存备注失败：${err?.message || err}`, 'error');
+          }
+        });
+        return;
+      }
+
+      if (act === 'retry') return render();
+      if (act === 'open-tags') { state.level = 'tags'; state.tagEditId = null; state.tagDeleteId = null; return render(); }
+      if (act === 'ftag-open') { state.fullTagEdit = true; return render(); }
+      if (act === 'ftag-done') { state.fullTagEdit = false; return render(); }
+      if (act === 'fullscreen') {
+        if (mountEl._currentCoordItem) openFullscreen(mountEl._currentCoordItem, mountEl._currentCoordTagsMap || new Map());
+        return;
+      }
+      if (act === 'expand-note') {
+        const card = actBtn.closest('.be-coord-note-card');
+        const preview = card?.querySelector('[data-role="preview"]');
+        const fullEl = card?.querySelector('[data-role="full"]');
+        if (!preview || !fullEl) return;
+        const expanding = fullEl.hidden;
+        if (expanding && !fullEl.dataset.loaded) {
+          actBtn.disabled = true;
+          actBtn.textContent = '读取中…';
+          repository.getItem(actBtn.getAttribute('data-id')).then(note => {
+            if (note && typeof note.text === 'string') {
+              fullEl.innerHTML = renderSpaceNoteHtml(note.text);
+              fullEl.dataset.loaded = '1';
+              preview.hidden = true;
+              fullEl.hidden = false;
+              actBtn.textContent = '收起';
+            }
+          }).catch(() => toast?.('读取便签失败', 'error')).finally(() => { actBtn.disabled = false; });
+        } else {
+          preview.hidden = expanding;
+          fullEl.hidden = !expanding;
+          actBtn.textContent = expanding ? '收起' : '展开全文';
+        }
+        return;
+      }
+      if (act === 'ftag-add') {
+        const input = mountEl.querySelector('#be-coord-ftag-input');
+        const name = input?.value?.trim();
+        const itemId = state.itemId;
+        if (!name || !itemId) return;
+        (async () => {
+          try {
+            const tag = await repository.addTag(name, 'slate');
+            const item = await repository.getItem(itemId);
+            if (tag && item) await repository.setItemTags(itemId, [...new Set([...(item.tags || []), tag.id])]);
+            await render();
+          } catch (err) { toast?.(`新建标签失败：${err?.message || err}`, 'error'); }
+        })();
+        return;
+      }
+      if (act === 'tag-new-add') {
+        const input = mountEl.querySelector('#be-coord-newtag-input');
+        const name = input?.value?.trim();
+        if (!name) return;
+        repository.addTag(name, state.tagNewColor)
+          .then(() => render())
+          .catch(err => toast?.(`新建标签失败：${err?.message || err}`, 'error'));
+        return;
+      }
+      if (act === 'tag-edit') {
+        const tid = actBtn.closest('[data-tid]')?.getAttribute('data-tid');
+        if (!tid) return;
+        repository.getTags().then(tags => {
+          const found = tags.find(t => t.id === tid);
+          state.tagEditId = tid;
+          state.tagEditColor = found?.color || 'slate';
+          state.tagDeleteId = null;
+          render();
+        });
+        return;
+      }
+      if (act === 'tag-cancel') { state.tagEditId = null; return render(); }
+      if (act === 'tag-save') {
+        const row = actBtn.closest('[data-tid]');
+        const tid = row?.getAttribute('data-tid');
+        const name = row?.querySelector('[data-role="edit-name"]')?.value?.trim();
+        if (!tid) return;
+        repository.updateTag(tid, name, state.tagEditColor)
+          .then(() => { state.tagEditId = null; return render(); })
+          .catch(err => toast?.(`保存标签失败：${err?.message || err}`, 'error'));
+        return;
+      }
+      if (act === 'tag-del') {
+        state.tagDeleteId = actBtn.closest('[data-tid]')?.getAttribute('data-tid') || null;
+        state.tagEditId = null;
+        return render();
+      }
+      if (act === 'tag-del-no') { state.tagDeleteId = null; return render(); }
+      if (act === 'tag-del-yes') {
+        const tid = actBtn.closest('[data-tid]')?.getAttribute('data-tid');
+        if (!tid) return;
+        repository.deleteTag(tid)
+          .then(() => {
+            if (state.filter === tid) state.filter = null;
+            state.tagDeleteId = null;
+            return render();
+          })
+          .catch(err => toast?.(`删除标签失败：${err?.message || err}`, 'error'));
+        return;
+      }
+      if (act === 'delete-item') {
+        const itemId = state.itemId;
+        if (!itemId) return;
+        (async () => {
+          const ok = confirm ? await confirm({ title: '笔记', text: '确定删除这条收藏？', okText: '删除' }) : { ok: true };
+          if (!ok || !ok.ok) return;
+          try {
+            const item = await repository.getItem(itemId);
+            const nextChatId = item?.chatId ?? state.chatId;
+            await repository.deleteItem(itemId);
+            closeFullscreen();
+            state.itemId = null;
+            state.level = nextChatId ? 'items' : 'chars';
+            state.chatId = nextChatId || null;
+            await onAfterDelete?.(itemId);
+            toast?.('已删除收藏', 'success');
+            await render();
+          } catch (err) {
+            toast?.(`删除失败：${err?.message || err}`, 'error');
+          }
+        })();
+      }
+      return;
+    }
+
     const charCard = target.closest('.be-coord-card[data-char]');
     if (charCard && mountEl.contains(charCard)) {
       state.charName = charCard.getAttribute('data-char');
@@ -801,131 +1047,6 @@ export function createCoordUI({
       swatch.closest('.be-coord-swatches')?.querySelectorAll('.be-coord-swatch').forEach(b => b.classList.toggle('on', b === swatch));
       return;
     }
-
-    const actBtn = target.closest('[data-act]');
-    if (!actBtn || !mountEl.contains(actBtn)) return;
-    const act = actBtn.getAttribute('data-act');
-
-    if (act === 'retry') return render();
-    if (act === 'open-tags') { state.level = 'tags'; state.tagEditId = null; state.tagDeleteId = null; return render(); }
-    if (act === 'ftag-open') { state.fullTagEdit = true; return render(); }
-    if (act === 'ftag-done') { state.fullTagEdit = false; return render(); }
-    if (act === 'fullscreen') {
-      if (mountEl._currentCoordItem) openFullscreen(mountEl._currentCoordItem, mountEl._currentCoordTagsMap || new Map());
-      return;
-    }
-    if (act === 'expand-note') {
-      const card = actBtn.closest('.be-coord-note-card');
-      const preview = card?.querySelector('[data-role="preview"]');
-      const fullEl = card?.querySelector('[data-role="full"]');
-      if (!preview || !fullEl) return;
-      const expanding = fullEl.hidden;
-      if (expanding && !fullEl.dataset.loaded) {
-        actBtn.disabled = true;
-        actBtn.textContent = '读取中…';
-        repository.getItem(actBtn.getAttribute('data-id')).then(note => {
-          if (note && typeof note.text === 'string') {
-            fullEl.innerHTML = renderSpaceNoteHtml(note.text);
-            fullEl.dataset.loaded = '1';
-            preview.hidden = true;
-            fullEl.hidden = false;
-            actBtn.textContent = '收起';
-          }
-        }).catch(() => toast?.('读取便签失败', 'error')).finally(() => { actBtn.disabled = false; });
-      } else {
-        preview.hidden = expanding;
-        fullEl.hidden = !expanding;
-        actBtn.textContent = expanding ? '收起' : '展开全文';
-      }
-      return;
-    }
-    if (act === 'ftag-add') {
-      const input = mountEl.querySelector('#be-coord-ftag-input');
-      const name = input?.value?.trim();
-      const itemId = state.itemId;
-      if (!name || !itemId) return;
-      (async () => {
-        try {
-          const tag = await repository.addTag(name, 'slate');
-          const item = await repository.getItem(itemId);
-          if (tag && item) await repository.setItemTags(itemId, [...new Set([...(item.tags || []), tag.id])]);
-          await render();
-        } catch (err) { toast?.(`新建标签失败：${err?.message || err}`, 'error'); }
-      })();
-      return;
-    }
-    if (act === 'tag-new-add') {
-      const input = mountEl.querySelector('#be-coord-newtag-input');
-      const name = input?.value?.trim();
-      if (!name) return;
-      repository.addTag(name, state.tagNewColor)
-        .then(() => render())
-        .catch(err => toast?.(`新建标签失败：${err?.message || err}`, 'error'));
-      return;
-    }
-    if (act === 'tag-edit') {
-      const tid = actBtn.closest('[data-tid]')?.getAttribute('data-tid');
-      if (!tid) return;
-      repository.getTags().then(tags => {
-        const found = tags.find(t => t.id === tid);
-        state.tagEditId = tid;
-        state.tagEditColor = found?.color || 'slate';
-        state.tagDeleteId = null;
-        render();
-      });
-      return;
-    }
-    if (act === 'tag-cancel') { state.tagEditId = null; return render(); }
-    if (act === 'tag-save') {
-      const row = actBtn.closest('[data-tid]');
-      const tid = row?.getAttribute('data-tid');
-      const name = row?.querySelector('[data-role="edit-name"]')?.value?.trim();
-      if (!tid) return;
-      repository.updateTag(tid, name, state.tagEditColor)
-        .then(() => { state.tagEditId = null; return render(); })
-        .catch(err => toast?.(`保存标签失败：${err?.message || err}`, 'error'));
-      return;
-    }
-    if (act === 'tag-del') {
-      state.tagDeleteId = actBtn.closest('[data-tid]')?.getAttribute('data-tid') || null;
-      state.tagEditId = null;
-      return render();
-    }
-    if (act === 'tag-del-no') { state.tagDeleteId = null; return render(); }
-    if (act === 'tag-del-yes') {
-      const tid = actBtn.closest('[data-tid]')?.getAttribute('data-tid');
-      if (!tid) return;
-      repository.deleteTag(tid)
-        .then(() => {
-          if (state.filter === tid) state.filter = null;
-          state.tagDeleteId = null;
-          return render();
-        })
-        .catch(err => toast?.(`删除标签失败：${err?.message || err}`, 'error'));
-      return;
-    }
-    if (act === 'delete-item') {
-      const itemId = state.itemId;
-      if (!itemId) return;
-      (async () => {
-        const ok = confirm ? await confirm({ title: '笔记', text: '确定删除这条收藏？', okText: '删除' }) : { ok: true };
-        if (!ok || !ok.ok) return;
-        try {
-          const item = await repository.getItem(itemId);
-          const nextChatId = item?.chatId ?? state.chatId;
-          await repository.deleteItem(itemId);
-          closeFullscreen();
-          state.itemId = null;
-          state.level = nextChatId ? 'items' : 'chars';
-          state.chatId = nextChatId || null;
-          await onAfterDelete?.(itemId);
-          toast?.('已删除收藏', 'success');
-          await render();
-        } catch (err) {
-          toast?.(`删除失败：${err?.message || err}`, 'error');
-        }
-      })();
-    }
   }
 
   function handleKeydown(e) {
@@ -942,7 +1063,59 @@ export function createCoordUI({
     }
   }
 
-  // 收藏楼层时的多选标签弹窗（支持跳过直接收藏，或点击遮罩/× 取消）
+  // 通用备注编辑弹窗（用于档备注与楼层笔记备注，兼容桌面端与移动端 WebView）
+  function openRemarkModal({ title = '编辑备注', subtitle = '', value = '', placeholder = '输入备注…', maxLength = 80 } = {}) {
+    return new Promise(resolve => {
+      doc.getElementById('be-coord-tagpicker-mask')?.remove();
+      const mask = doc.createElement('div');
+      mask.id = 'be-coord-tagpicker-mask';
+      mask.innerHTML = `
+        <div class="be-coord-tagpicker-box">
+          <div class="be-coord-tagpicker-head">
+            <span class="be-coord-tagpicker-title">${esc(title)}</span>
+            <button type="button" class="be-btn" id="be-rm-close">×</button>
+          </div>
+          ${subtitle ? `<div class="be-coord-tagpicker-sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(subtitle)}</div>` : ''}
+          <input type="text" class="be-coord-input" id="be-rm-input" value="${esc(value)}" placeholder="${esc(placeholder)}" maxlength="${Number(maxLength) || 80}">
+          <div class="be-coord-tagpicker-actions">
+            ${value ? `<button type="button" class="be-btn" id="be-rm-clear" style="margin-right:auto;">清空</button>` : ''}
+            <button type="button" class="be-btn" id="be-rm-cancel">取消</button>
+            <button type="button" class="be-btn primary" id="be-rm-ok">保存</button>
+          </div>
+        </div>
+      `;
+      doc.body.appendChild(mask);
+
+      const input = mask.querySelector('#be-rm-input');
+      const onEsc = e => { if (e.key === 'Escape') finish(null); };
+      const finish = (val) => {
+        doc.removeEventListener('keydown', onEsc);
+        try { mask.remove(); } catch (e) {}
+        resolve(val);
+      };
+      doc.addEventListener('keydown', onEsc);
+      mask.addEventListener('click', e => { if (e.target === mask) finish(null); });
+      mask.querySelector('#be-rm-close')?.addEventListener('click', () => finish(null));
+      mask.querySelector('#be-rm-cancel')?.addEventListener('click', () => finish(null));
+      mask.querySelector('#be-rm-clear')?.addEventListener('click', () => finish(''));
+      mask.querySelector('#be-rm-ok')?.addEventListener('click', () => finish(input?.value?.trim() || ''));
+      input?.addEventListener('keydown', e => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          finish(input.value.trim());
+        }
+      });
+      setTimeout(() => {
+        try {
+          input?.focus();
+          const len = input?.value?.length || 0;
+          input?.setSelectionRange?.(len, len);
+        } catch (e) {}
+      }, 30);
+    });
+  }
+
+  // 收藏楼层时的多选标签与备注弹窗（支持跳过直接收藏，或点击遮罩/× 取消）
   function openTagPicker({ tags = [] } = {}) {
     return new Promise(resolve => {
       doc.getElementById('be-coord-tagpicker-mask')?.remove();
@@ -952,10 +1125,11 @@ export function createCoordUI({
       mask.innerHTML = `
         <div class="be-coord-tagpicker-box">
           <div class="be-coord-tagpicker-head">
-            <span class="be-coord-tagpicker-title">给这条笔记加标签</span>
+            <span class="be-coord-tagpicker-title">收藏此楼到笔记</span>
             <button type="button" class="be-btn" id="be-tp-close">×</button>
           </div>
-          <div class="be-coord-tagpicker-sub">可多选已有标签或输入新标签；不选也可直接收藏。</div>
+          <div class="be-coord-tagpicker-sub">可顺手加一句备注或选标签；不填也可直接收藏。</div>
+          <input type="text" class="be-coord-input" id="be-tp-note" placeholder="可选：给这楼加个备注（如：关键剧情 / 伏笔）…" maxlength="80">
           ${tags.length ? `<div class="be-coord-ftag-chips" id="be-tp-chips">
             ${tags.map(t => `<button type="button" class="be-coord-ftag-chip" data-tid="${esc(t.id)}"><span class="be-coord-tagchip" data-color="${esc(t.color || 'slate')}">${esc(t.name)}</span></button>`).join('')}
           </div>` : ''}
@@ -974,17 +1148,20 @@ export function createCoordUI({
       };
       mask.addEventListener('click', e => { if (e.target === mask) finish(null); });
       mask.querySelector('#be-tp-close')?.addEventListener('click', () => finish(null));
-      mask.querySelector('#be-tp-skip')?.addEventListener('click', () => finish({ tagIds: [], newTagName: '' }));
+      mask.querySelector('#be-tp-skip')?.addEventListener('click', () => finish({ tagIds: [], newTagName: '', note: '' }));
       mask.querySelector('#be-tp-ok')?.addEventListener('click', () => {
         const newTagName = mask.querySelector('#be-tp-new')?.value?.trim() || '';
-        finish({ tagIds: [...selected], newTagName });
+        const note = mask.querySelector('#be-tp-note')?.value?.trim() || '';
+        finish({ tagIds: [...selected], newTagName, note });
       });
-      mask.querySelector('#be-tp-new')?.addEventListener('keydown', e => {
+      const onEnter = e => {
         if (e.key === 'Enter') {
           e.preventDefault();
           mask.querySelector('#be-tp-ok')?.click();
         }
-      });
+      };
+      mask.querySelector('#be-tp-new')?.addEventListener('keydown', onEnter);
+      mask.querySelector('#be-tp-note')?.addEventListener('keydown', onEnter);
       mask.querySelectorAll('#be-tp-chips .be-coord-ftag-chip').forEach(btn => {
         btn.addEventListener('click', () => {
           const tid = btn.getAttribute('data-tid');
