@@ -1,0 +1,12 @@
+{
+  "name": "book-excerpt-tauritavern",
+  "version": "1.6.1",
+  "private": true,
+  "description": "SillyTavern / TauriTavern native book-excerpt extension (personal fork)",
+  "scripts": {
+    "dev": "node preview/server.mjs",
+    "start": "node preview/server.mjs",
+    "build": "node -e \"console.log('Pure native extension: no build step required.')\"",
+    "lint": "node --check index.js && node --check preview/server.mjs"
+  }
+}
